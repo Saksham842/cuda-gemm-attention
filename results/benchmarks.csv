@@ -1,11 +1,12 @@
 step,kernel,size,aggregation,latency_ms,gflops,cublas_gflops,pct_cublas,max_abs_diff,notes
-01,naive_sgemm,4096,mean_20,2219.628,61.92,4167.59,1.49,0.000e+00,Uncoalesced global reads
-02,coalesced_sgemm,4096,mean_20,261.728,525.12,3668.64,14.31,0.000e+00,Coalesced global reads along threadIdx.x
-03,smem_tiled_sgemm,4096,mean_20,171.336,802.16,3595.94,22.31,0.000e+00,32x32 shared-memory tiling
-04,reg_blocked,4096,mean_20,43.647,3148.87,3523.09,89.38,0.000e+00,BM=128 BN=128 BK=8 TM=8 TN=8 2D register blocking + float4
-04_edge,reg_blocked,4090,mean_20,47.477,2882.18,3551.11,81.16,0.000e+00,Non-multiple-of-32 edge test
-05a,wmma_fp16,4096,mean_20,26.927,5104.06,18371.17,27.78,0.000e+00,Single-tile FP16 WMMA (FP32 accumulate)
-05b,wmma_tiled,4096,median_20,9.745,14102.94,18567.25,75.96,0.000e+00,128x128 8-warp double-buffered padded WMMA FP16
-05b_edge,wmma_tiled,4090,median_20,14.048,9740.26,15038.71,64.77,1.450e-04,Non-multiple-of-32 edge test
-06_ref,unfused_attention,2048,mean_20,9.814,1750.62,1750.62,100.00,0.000e+00,Batched cuBLAS QK^T + Softmax + PV (~1024 MB 4-pass traffic)
-06,fused_tiled_attention,2048,mean_20,25.378,676.97,1750.62,38.67,1.788e-07,Shared-memory tiling + online softmax (256 MB VRAM saved)
+01,naive_sgemm,4096,median_20,2220.066,61.91,4219.55,1.47,0.000e+00,Uncoalesced global reads
+02,coalesced_sgemm,4096,median_20,241.337,569.49,3778.46,15.07,0.000e+00,Coalesced global reads along threadIdx.x
+03,smem_tiled_sgemm,4096,median_20,157.823,870.84,3706.01,23.50,0.000e+00,32x32 shared-memory tiling
+04,reg_blocked,4096,median_20,40.304,3410.10,3703.58,92.08,0.000e+00,BM=128 BN=128 BK=8 TM=8 TN=8 2D register blocking + float4
+04b,reg_blocked_padded,4096,median_20,39.996,3436.34,3693.21,93.04,0.000e+00,+4 shared-memory padding (store bank conflicts reduced from 2.10M to 0)
+04b_edge,reg_blocked_padded,4090,median_20,47.876,2858.11,3368.58,84.85,0.000e+00,Non-multiple-of-32 edge test
+05a,wmma_fp16,4096,median_20,25.151,5464.55,22749.85,24.02,0.000e+00,Single-tile FP16 WMMA (FP32 accumulate)
+05b,wmma_tiled,4096,median_20,9.212,14919.97,19463.13,76.66,0.000e+00,128x128 8-warp double-buffered padded WMMA FP16
+05b_edge,wmma_tiled,4090,median_20,14.031,9752.67,14594.72,66.82,1.602e-04,Non-multiple-of-32 edge test
+06_ref,unfused_attention,2048,median_20,9.523,1803.98,1803.98,100.00,0.000e+00,Batched cuBLAS QK^T + Softmax + PV (~1024 MB 4-pass traffic)
+06,fused_tiled_attention,2048,median_20,24.810,692.47,1803.98,38.39,2.086e-07,Shared-memory tiling + online softmax (256 MB VRAM saved)
