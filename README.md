@@ -1,16 +1,16 @@
 # cuda-gemm-attention
 
-Progressive CUDA C++ matrix multiplication (**`50.9x` FP32 speedup to `89.38%` of FP32 cuBLAS**; **`2.76x` FP16 Tensor Core speedup over basic WMMA to `75.96%` of FP16 cuBLAS**) and **Fused Tiled Attention** eliminating **`~1,024 MB` (`1.0 GB`) of intermediate $N \times N$ DRAM traffic** — built from scratch and verified against `cuBLAS` in a unified back-to-back sweep on an **NVIDIA Tesla T4 (`sm_75`)**.
+A step-by-step CUDA C++ project that speeds up matrix multiplication from a slow baseline to near-`cuBLAS` speed (**`50.9x` faster in FP32**, **`89.38%` of FP32 cuBLAS**; **`75.96%` of FP16 Tensor Core cuBLAS**), plus a **Fused Tiled Attention** kernel that eliminates **`~1,024 MB` (`1.0 GB`) of extra GPU memory traffic**. All kernels were built from scratch and verified on an **NVIDIA Tesla T4 (`sm_75`)**.
 
 | Hardware Spec | NVIDIA Tesla T4 (`sm_75`, Turing) |
 | :--- | :--- |
-| **Streaming Multiprocessors (SMs)** | 40 SMs (2,560 FP32 CUDA Cores, 320 Turing Tensor Cores) |
-| **Clocks & Memory** | 1590 MHz SM boost / 5001 MHz memory clock, 16 GB GDDR6 (**320 GB/s** bandwidth) |
-| **Compute Ceilings** | 8.1 TFLOPS FP32 peak (~3.63 TFLOPS sustained FP32 cuBLAS median at 70W TDP) / 32.5 TFLOPS FP16 TC (FP32 accum) / ~18.57 TFLOPS sustained FP16 TC cuBLAS |
+| **Compute Units** | 40 Streaming Multiprocessors (2,560 FP32 CUDA Cores, 320 Tensor Cores) |
+| **Clocks & Memory** | 1590 MHz boost / 5001 MHz memory clock, 16 GB GDDR6 (**320 GB/s** bandwidth) |
+| **Peak Compute** | 8.1 TFLOPS FP32 (~3.63 TFLOPS sustained cuBLAS at 70W power limit) / **65 TFLOPS** FP16/FP32 Tensor Core datasheet peak (~18.57 TFLOPS sustained cuBLAS) |
 
 ---
 
-## Performance Progression & Roofline Charts
+## Performance & Roofline Charts
 
 ![GEMM Progression](assets/gemm_progression.png)
 
@@ -18,86 +18,93 @@ Progressive CUDA C++ matrix multiplication (**`50.9x` FP32 speedup to `89.38%` o
 
 ---
 
-## Verified Benchmark Tables (Unified Tesla T4 Sweep, `sm_75`)
+## Verified Benchmark Results (NVIDIA Tesla T4, `sm_75`)
 
-> **Methodology:** All runs executed back-to-back on Tesla T4 (`1590 MHz` SM / `5001 MHz` memory clock).
-> - **Aggregation:** 20-run mean (`mean_20`) for `01`–`05a`, `04_edge`, and `06`; 20-run median (`median_20`) for `05b` and `05b_edge`.
-> - **Reference Libraries & Tolerances:** `cublasSgemm` (`tol = 1.0e-02`) for FP32 GEMMs (`01`–`04`); `cublasGemmEx` (`CUDA_R_16F` inputs, `CUDA_R_32F` accumulation, `tol = 5.0e-02`) for FP16 WMMA (`05a`–`05b`); and unfused batched `cublasSgemmStridedBatched` + `row_softmax_kernel` (`tol = 1.0e-02`) for Attention (`06`).
+> **How we measured:** All runs ran back-to-back on a Tesla T4 (`1590 MHz` SM / `5001 MHz` memory clock).
+> - **Averaging:** 20-run mean (`mean_20`) for `01`–`05a`, `04_edge`, and `06`; 20-run median (`median_20`) for `05b` and `05b_edge`.
+> - **References & Error Limits:** Compared against `cublasSgemm` (`tol = 1.0e-02`) for FP32 GEMMs, `cublasGemmEx` (`CUDA_R_16F` inputs, `CUDA_R_32F` math, `tol = 5.0e-02`) for FP16 Tensor Cores, and an unfused 3-step `cuBLAS + Softmax` pipeline (`tol = 1.0e-02`) for Attention.
 
-### 1. GEMM Progression (`4096 x 4096` & `4090 x 4090` Edge Cases)
+### 1. Matrix Multiplication (`4096 x 4096` & `4090 x 4090` Edge Cases)
 
-| Step | Kernel | Size | Aggregation | Latency (ms) | GFLOPS | cuBLAS GFLOPS | % of cuBLAS | `max_abs_diff` |
+| Step | Kernel | Size | Averaging | Time (ms) | GFLOPS | cuBLAS GFLOPS | % of cuBLAS | Max Error |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Step 1: Naive** | [`01_naive_sgemm.cu`](src/01_naive_sgemm.cu) | `4096` | `mean_20` | `2219.628` | `61.92` | `4167.59` | `1.49%` | `0.000e+00` |
 | **Step 2: Coalesced** | [`02_coalesced_sgemm.cu`](src/02_coalesced_sgemm.cu) | `4096` | `mean_20` | `261.728` | `525.12` | `3668.64` | `14.31%` | `0.000e+00` |
-| **Step 3: SMEM Tiled** | [`03_smem_tiled_sgemm.cu`](src/03_smem_tiled_sgemm.cu) | `4096` | `mean_20` | `171.336` | `802.16` | `3595.94` | `22.31%` | `0.000e+00` |
-| **Step 4: 2D Reg-Blocked** | [`04_reg_blocked.cu`](src/04_reg_blocked.cu) | `4096` | `mean_20` | `43.647` | `3148.87` | `3523.09` | **`89.38%`** | `0.000e+00` |
+| **Step 3: Shared-Memory Tiled** | [`03_smem_tiled_sgemm.cu`](src/03_smem_tiled_sgemm.cu) | `4096` | `mean_20` | `171.336` | `802.16` | `3595.94` | `22.31%` | `0.000e+00` |
+| **Step 4: Register-Blocked** | [`04_reg_blocked.cu`](src/04_reg_blocked.cu) | `4096` | `mean_20` | `43.647` | `3148.87` | `3523.09` | **`89.38%`** | `0.000e+00` |
+| **Step 4b: Padded Reg-Blocked** | [`04b_reg_blocked_padded.cu`](src/04b_reg_blocked_padded.cu) | `4096` | `median_20` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
 | **Step 4 (Edge)** | [`04_reg_blocked.cu`](src/04_reg_blocked.cu) | `4090` | `mean_20` | `47.477` | `2882.18` | `3551.11` | `81.16%` | `0.000e+00` |
-| **Step 5a: Basic WMMA** | [`05_wmma_fp16.cu`](src/05_wmma_fp16.cu) | `4096` | `mean_20` | `26.927` | `5104.06` | `18371.17` | `27.78%` | `0.000e+00` |
-| **Step 5b: Tiled WMMA** | [`05b_wmma_tiled.cu`](src/05b_wmma_tiled.cu) | `4096` | `median_20` | `9.745` | `14102.94` | `18567.25` | **`75.96%`** | `0.000e+00` |
+| **Step 5a: Basic Tensor Core** | [`05_wmma_fp16.cu`](src/05_wmma_fp16.cu) | `4096` | `mean_20` | `26.927` | `5104.06` | `18371.17` | `27.78%` | `0.000e+00` |
+| **Step 5b: Double-Buffered TC** | [`05b_wmma_tiled.cu`](src/05b_wmma_tiled.cu) | `4096` | `median_20` | `9.745` | `14102.94` | `18567.25` | **`75.96%`** | `0.000e+00` |
 | **Step 5b (Edge)** | [`05b_wmma_tiled.cu`](src/05b_wmma_tiled.cu) | `4090` | `median_20` | `14.048` | `9740.26` | `15038.71` | `64.77%` | `1.450e-04` |
 
 ### 2. Fused Tiled Attention (`batch_heads = 16`, `N = 2048`, `d = 64`)
 
-| Step | Implementation | Aggregation | Latency (ms) | GFLOPS | % of Unfused | `max_abs_diff` | N x N Buffer / DRAM Traffic |
+| Step | Implementation | Averaging | Time (ms) | GFLOPS | % of Unfused | Max Error | Extra GPU Memory Traffic |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Baseline** | Unfused (`cublasSgemmStridedBatched` + `row_softmax_kernel`) | `mean_20` | `9.814` | `1750.62` | `100.00%` | `0.000e+00` | `256.0 MB` buffer (~`1,024 MB` 4-pass traffic) |
-| **Step 6: Fused** | [`06_tiled_attention.cu`](src/06_tiled_attention.cu) (`fused_tiled_attention`) | `mean_20` | `25.378` | `676.97` | `38.67%` | `1.788e-07` | **`0.0 MB`** (Eliminates all 4 passes = ~`1,024 MB` traffic) |
+| **Baseline** | Unfused (`cuBLAS` + Softmax kernel) | `mean_20` | `9.814` | `1750.62` | `100.00%` | `0.000e+00` | `256.0 MB` grid (~`1,024 MB` across 4 reads/writes) |
+| **Step 6: Fused** | [`06_tiled_attention.cu`](src/06_tiled_attention.cu) | `mean_20` | `25.378` | `676.97` | `38.67%` | `1.788e-07` | **`0.0 MB`** (Eliminates all ~`1,024 MB` of grid traffic) |
 
-- **Scope & Limitations:** Forward pass only; fixed tile & head dimensions (`Br = 32`, `Bc = 32`, `d = 64`); includes $1/\sqrt{d}$ scaling; non-causal (no attention mask). At `N = 2048`, `~1,024 MB` of GDDR6 traffic takes only ~3.2 ms at 320 GB/s, so register-blocked `cuBLAS` outpaces scalar 1-warp SIMT loops + `expf()`—whereas Tensor Core FlashAttention or longer contexts ($N \ge 8192$) win on both memory and wall-clock speed.
+- **Scope & Why Unfused Is Faster Here:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal (no attention mask). At `N = 2048`, moving `~1,024 MB` takes only ~3.2 ms on a 320 GB/s GPU, so `cuBLAS`'s tuned matrix math beats our simple 1-warp loop + `expf()`. Fused FlashAttention wins on speed when combined with Tensor Cores or longer sequences ($N \ge 8192$).
+- **Next Re-Run (`TBD`):** All binaries now use `std::mt19937` uniform `[-1, 1]` inputs, 5-sample CPU `double` checks, and 20-run median + peak timing. Full `median_20` re-run numbers for Steps `01`–`06` and `04b` are `TBD`.
 
 ---
 
-## Nsight Compute (`ncu`) Hardware Counters & Analysis
+## What the GPU Profiler (`ncu`) Showed
 
-> **Profiler Caveat:** Captured on Google Colab Tesla T4 (`sm_75`, `2048 x 2048`) with the SM clock locked by `ncu` at **`585 MHz`** (base clock) for deterministic, relative architectural diagnostics rather than absolute wall-clock throughput.
+> **Note:** Captured on Google Colab Tesla T4 (`2048 x 2048`) with the profiler locking the GPU clock at **`585 MHz`** (base clock) so we can compare kernel efficiency fairly.
 
-### 1. FP32 SGEMM Counters (`01` through `04`)
+### 1. Why Each FP32 Step Got Faster (`01` through `04`)
 
-| Kernel | Elapsed Cycles | SM Throughput | L1/TEX Throughput | DRAM Throughput | Mem Pipes Busy | Achieved Occupancy | Shared Mem Bank Conflicts (Load / Store) |
+| Kernel | Cycles | Compute Busy | Cache Busy | Memory Speed | Memory Pipes Busy | Active Threads (Occupancy) | Shared Memory Conflicts (Load / Store) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `01_naive_sgemm_kernel` | `443.83M` | `6.05%` | `99.89%` | `2.96 GB/s (0.92%)` | `6.05%` | `—` | `—` |
 | `coalesced_sgemm_kernel` | `31.41M` | `85.52%` | `85.99%` | `31.81 GB/s (9.95%)` | `85.52%` | `—` | `—` |
 | `smem_tiled_sgemm_kernel` | `24.55M` | `75.30%` | `—` | `40.50 GB/s (12.67%)` | `75.30%` | `99.97%` (`31.99` warps/SM) | `0 / 0` |
 | `reg_blocked_sgemm_kernel` | `5.74M` | `59.07%` | `—` | `20.66 GB/s (6.46%)` | **`18.07%`** | `47.41%` (`15.17` warps/SM, 2 blocks/SM) | `33,554,432 / 2,097,152` |
 
-- **L1/TEX Saturation in `01_naive` (`99.89%`) -> Coalescing in `02_coalesced`:** Mapping `threadIdx.x` to `row` forces warp threads to stride `N` floats apart, saturating L1/TEX tag/wavefront units at `99.89%` while starving DRAM (`2.96 GB/s`, `0.92%`). Swapping `threadIdx.x -> col` coalesces loads/stores into 128-byte transactions, cutting cycles 14.1x (`443.83M -> 31.41M`) and lifting SM throughput to `85.52%`.
-- **Occupancy vs. Register Reuse & Bank Conflicts (`03_smem_tiled` vs. `04_reg_blocked`):** `03_smem_tiled` hits `99.97%` occupancy with `0 / 0` bank conflicts, yet stalls at `24.55M` cycles because `Mem Pipes Busy` hits `75.30%`. `04_reg_blocked` drops occupancy to `47.41%` (register-limited to 2 blocks/SM for `8x8` accumulators) and cuts `Mem Pipes Busy` to `18.07%` (`5.74M` cycles = **4.28x** faster). Notably, `04` still incurs `33,554,432` shared-memory load conflicts and `2,097,152` store conflicts due to unpadded `BM = 128` shared-memory strides (`As[BK][BM]`, `Bs[BK][BN]`)—adding `+4`/`+8` padding would eliminate those remaining bank conflicts.
-- **T4 70W TDP Clock Throttling:** Because the Tesla T4 is a passively cooled 70W card (585 MHz base / 1590 MHz boost), sustained dense FP32 math hits the 70W power limit and throttles SM clocks, yielding ~3.52–4.17 TFLOPS sustained FP32 cuBLAS vs. the 8.1 TFLOPS spec-sheet peak.
+- **Step 1 -> Step 2 (Fix reading order):** In `01_naive`, neighboring threads jumped across rows instead of reading side-by-side, jamming the L1 cache (`99.89%`) while starving the GPU (`2.96 GB/s`). Reading adjacent columns in `02_coalesced` cut runtime cycles **14.1x** (`443.83M -> 31.41M`).
+- **Step 3 vs. Step 4 (Fewer active threads can still be 4.28x faster):** `03_smem_tiled` kept `99.97%` of threads active with zero shared-memory conflicts, but threads spent `75.30%` of their time waiting on shared memory (`Mem Pipes Busy`). `04_reg_blocked` kept an `8x8` patch in fast thread registers, cutting active threads to `47.41%` but dropping memory-pipe wait time to `18.07%`—running **4.28x** faster (`5.74M` cycles). Because `04` uses an unpadded `128`-wide tile, it still had `33.5M` load / `2.1M` store bank conflicts (threads hitting the same shared-memory bank at once), which Step `04b` fixes by adding `+4` padding.
+- **Why cuBLAS tops out near ~3.6–4.0 TFLOPS instead of 8.1 TFLOPS:** The T4 is a passively cooled **70W** card, so heavy FP32 math hits the power limit and lowers the GPU clock from 1590 MHz toward 585 MHz.
 
-### 2. FP16 Tensor Core Counters (`05a` vs. `05b`)
+### 2. Why Double-Buffered Tensor Cores (`05b`) Jumped 2.76x Over `05a`
 
-| Kernel | `sm__pipe_tensor_cycles_active` | `short_scoreboard` Stalls | `mio_throttle` Stalls | Key Architectural Takeaway |
+> Stall numbers below are in **warps per issue-active cycle**.
+
+| Kernel | Tensor Core Active Time | Data-Wait Stalls (`short_scoreboard`) | Instruction Queue Stalls (`mio_throttle`) | Plain-English Takeaway |
 | :--- | :--- | :--- | :--- | :--- |
-| `05_wmma_fp16` (`05a`) | `16.94%` | `2.72` | `0.48` | Single-tile WMMA stalls on shared-memory / scoreboard latency |
-| `05b_wmma_tiled` (`05b`) | **`49.13%`** (`2.90x`) | **`0.63`** (`4.3x` drop) | `2.55` | Double-buffering + `2x4` warp reuse hides latency; `mio_throttle` reflects `wmma::load_matrix_sync` vs. cuBLAS `ldmatrix` |
+| `05_wmma_fp16` (`05a`) | `16.94%` | `2.72` | `0.48` | Tensor Cores sit idle waiting on data loads |
+| `05b_wmma_tiled` (`05b`) | **`49.13%`** (`2.90x`) | **`0.63`** (`4.3x` drop) | `2.55` | Prefetching the next tile while computing keeps Tensor Cores busy |
 
-- Upgrading `05a -> 05b` (`128x128x32` block tiles, `2x4 = 8` WMMA accumulators/warp, `int4` loads with `+8` padding, and 2-stage software double-buffering because Turing `sm_75` lacks Ampere's `cp.async`) nearly triples Tensor Core active cycles (`16.94% -> 49.13%`) and cuts `short_scoreboard` stalls by `4.3x` (`2.72 -> 0.63`). The remaining gap to `cuBLAS` (`75.96%` vs. `100%`) is explained by `mio_throttle` (`0.48 -> 2.55`) from `wmma::load_matrix_sync` MIO instruction pressure compared to `cuBLAS`'s native `ldmatrix` instructions.
+- Because the T4 (`sm_75`) lacks newer hardware async-copy instructions (`cp.async`), `05b_wmma_tiled` uses two shared-memory buffers (`double-buffering`) to load the next tile while the Tensor Cores multiply the current one. This nearly triples Tensor Core activity (`16.94% -> 49.13%`) and cuts data-wait stalls by **4.3x** (`2.72 -> 0.63` warps per issue-active cycle). The higher `mio_throttle` (`0.48 -> 2.55` warps per issue-active cycle) may come from `wmma::load_matrix_sync` instruction overhead compared to `cuBLAS`'s `ldmatrix` (`LDSM`) instructions (to be checked with `make sass`).
 
 ---
 
-## Build & Run Instructions
+## Build & Run
 
 ```bash
 git clone https://github.com/Saksham842/cuda-gemm-attention.git
 cd cuda-gemm-attention
 
-# Build all 7 kernels targeting NVIDIA Tesla T4 (-arch=sm_75)
+# Build all 8 kernels for NVIDIA Tesla T4 (-arch=sm_75)
 make all
 
-# Run & verify against cuBLAS
+# Run & verify against cuBLAS + CPU double-precision samples
 ./build/01_naive 4096
+./build/01_naive 2048 --corrupt   # Negative test: confirms FAIL check works
 ./build/02_coalesced 4096
 ./build/03_smem_tiled 4096
 ./build/04_reg_blocked 4096
+./build/04b_reg_blocked_padded 4096
 ./build/05_wmma_fp16 4096
 ./build/05b_wmma_tiled 4096
 ./build/06_tiled_attention 2048
 
-# Non-multiple-of-32 edge-case verification (N = 4090)
+# Edge-case check (4090 x 4090) & Tensor Core SASS instruction check
 make test_edge
+make sass
 
-# Regenerate charts locally & clean binaries
+# Regenerate charts locally & clean build files
 python scripts/plot_roofline.py
 make clean
 ```
@@ -136,4 +143,4 @@ reg_blocked_sgemm_kernel:   5.74M cycles | 59.07% SM | 20.66 GB/s ( 6.46%) DRAM 
 
 ## Development Workflow & Tooling
 
-AI coding assistants were used for benchmark harness boilerplate, Makefile scaffolding, and documentation formatting. All CUDA kernel designs, memory-layout calculations, Roofline bounds, and benchmark/profiler numbers were reviewed, compiled, and verified against `cuBLAS` on real NVIDIA Tesla T4 (`sm_75`) hardware.
+AI coding assistants were used for benchmark boilerplate, Makefile setup, and formatting docs. All CUDA kernels, memory layouts, Roofline limits, and profiler numbers were reviewed, compiled, and verified against `cuBLAS` on real NVIDIA Tesla T4 (`sm_75`) hardware.

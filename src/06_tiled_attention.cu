@@ -227,9 +227,9 @@ int main(int argc, char** argv) {
     std::vector<float> h_Q(qkv_elems), h_K(qkv_elems), h_V(qkv_elems);
     std::vector<float> h_O(qkv_elems, 0.0f), h_O_ref(qkv_elems, 0.0f);
 
-    fill_random(h_Q, -1.0f, 1.0f, 111);
-    fill_random(h_K, -1.0f, 1.0f, 222);
-    fill_random(h_V, -1.0f, 1.0f, 333);
+    fill_random(h_Q, -1.0f, 1.0f, 42);
+    fill_random(h_K, -1.0f, 1.0f, 43);
+    fill_random(h_V, -1.0f, 1.0f, 44);
 
     float *d_Q = nullptr, *d_K = nullptr, *d_V = nullptr;
     float *d_S = nullptr, *d_O_ref = nullptr, *d_O = nullptr;
@@ -265,8 +265,37 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(h_O.data(), d_O, qkv_bytes, cudaMemcpyDeviceToHost));
 
-    std::printf("Verification: ");
-    if (!verify_matrix(h_O_ref, h_O, 1e-2f, "unfused batched cuBLAS + Softmax")) {
+    auto cpu_fp64_attn_elem = [&](size_t idx) -> double {
+        const size_t bh = idx / (static_cast<size_t>(N) * HEAD_DIM);
+        const size_t rem = idx % (static_cast<size_t>(N) * HEAD_DIM);
+        const int row = static_cast<int>(rem / HEAD_DIM);
+        const int col_d = static_cast<int>(rem % HEAD_DIM);
+        const size_t base = bh * N * HEAD_DIM;
+
+        std::vector<double> scores(N);
+        double row_max = -1e30;
+        for (int j = 0; j < N; ++j) {
+            double dot = 0.0;
+            for (int d = 0; d < HEAD_DIM; ++d) {
+                dot += static_cast<double>(h_Q[base + static_cast<size_t>(row) * HEAD_DIM + d]) *
+                       static_cast<double>(h_K[base + static_cast<size_t>(j) * HEAD_DIM + d]);
+            }
+            scores[j] = dot * static_cast<double>(scale);
+            if (scores[j] > row_max) row_max = scores[j];
+        }
+        double sum = 0.0;
+        for (int j = 0; j < N; ++j) {
+            scores[j] = std::exp(scores[j] - row_max);
+            sum += scores[j];
+        }
+        double out = 0.0;
+        for (int j = 0; j < N; ++j) {
+            out += (scores[j] / sum) * static_cast<double>(h_V[base + static_cast<size_t>(j) * HEAD_DIM + col_d]);
+        }
+        return out;
+    };
+
+    if (!verify_matrix(h_O_ref, h_O, 1e-2f, "unfused batched cuBLAS + Softmax", cpu_fp64_attn_elem)) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_Q));
         CUDA_CHECK(cudaFree(d_K));
@@ -277,26 +306,28 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 3. Benchmark both (5 warmup + 20 timed runs)
-    float unfused_ms = benchmark_kernel([&]() {
+    // 3. Benchmark both (5 warmup + 20 timed runs, median & peak)
+    BenchmarkStats ref_stats = benchmark_kernel_stats([&]() {
         run_unfused_attention(handle, batch_heads, N, scale, d_Q, d_K, d_V, d_S, d_O_ref);
     }, 5, 20);
 
-    float fused_ms = benchmark_kernel([&]() {
+    BenchmarkStats kern_stats = benchmark_kernel_stats([&]() {
         fused_tiled_attention<<<grid, block>>>(N, scale, d_Q, d_K, d_V, d_O);
         CUDA_CHECK(cudaGetLastError());
     }, 5, 20);
 
     const double flops = 4.0 * static_cast<double>(batch_heads) * N * N * HEAD_DIM;
-    const double unfused_gflops = flops / (static_cast<double>(unfused_ms) * 1e6);
-    const double fused_gflops = flops / (static_cast<double>(fused_ms) * 1e6);
-    const double speedup = static_cast<double>(unfused_ms) / static_cast<double>(fused_ms);
+    const double unfused_med_gflops = flops / (static_cast<double>(ref_stats.median_ms) * 1e6);
+    const double unfused_peak_gflops = flops / (static_cast<double>(ref_stats.min_ms) * 1e6);
+    const double fused_med_gflops = flops / (static_cast<double>(kern_stats.median_ms) * 1e6);
+    const double speedup = static_cast<double>(ref_stats.median_ms) / static_cast<double>(kern_stats.median_ms);
     const double saved_mb = static_cast<double>(s_bytes) / (1024.0 * 1024.0);
 
-    std::printf("Unfused (cuBLAS + Softmax): %.3f ms | %.2f GFLOPS\n", unfused_ms, unfused_gflops);
-    std::printf("Fused Tiled Attention:      %.3f ms | %.2f GFLOPS | %.2fx speedup\n",
-                fused_ms, fused_gflops, speedup);
-    std::printf("VRAM saved (N x N matrix):  %.1f MB\n", saved_mb);
+    std::printf("Unfused cuBLAS + Softmax (median): %.3f ms | %.2f GFLOPS (peak: %.2f GFLOPS)\n",
+                ref_stats.median_ms, unfused_med_gflops, unfused_peak_gflops);
+    std::printf("Fused Tiled Attention (median):    %.3f ms | %.2f GFLOPS | %.2fx speedup\n",
+                kern_stats.median_ms, fused_med_gflops, speedup);
+    std::printf("VRAM saved (N x N matrix):         %.1f MB\n", saved_mb);
 
     CUBLAS_CHECK(cublasDestroy(handle));
     CUDA_CHECK(cudaFree(d_Q));

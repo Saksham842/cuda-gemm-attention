@@ -9,8 +9,8 @@ Quick-reference checklist for running `cuda-gemm-attention` across your three en
 | Environment | Hardware | Use For |
 | :--- | :--- | :--- |
 | **Local Laptop** (Windows 11 + Intel Iris Xe) | No NVIDIA GPU | Edit code, commit & push to GitHub, run `python scripts/plot_roofline.py` locally. *(Do not install CUDA Toolkit on Windows—`.cu` files cannot run on Intel Iris Xe.)* |
-| **Kaggle** (~30 hrs/week free) | `GPU T4 x2` (`sm_75`) | Daily compiling, correctness verification, and speed benchmarks (`ms`, `GFLOPS`, `% of cuBLAS`). |
-| **Google Colab** (free T4) | `T4 GPU` (`sm_75`) | End-of-week `ncu` hardware profiling (Kaggle blocks `ncu`). Disconnect right after copying output. |
+| **Kaggle** (~30 hrs/week free) | `GPU T4 x2` (`sm_75`) | Compiling, correctness verification (`cuBLAS` + CPU FP64 samples), and median-of-20 speed benchmarks. |
+| **Google Colab** (free T4) | `T4 GPU` (`sm_75`) | `ncu` hardware profiling (Kaggle blocks `ncu`) and `make sass` (`cuobjdump`). Disconnect right after copying output. |
 
 ---
 
@@ -18,7 +18,7 @@ Quick-reference checklist for running `cuda-gemm-attention` across your three en
 
 ```powershell
 git add .
-git commit -m "week X: <short description>"
+git commit -m "step X: <short description>"
 git push
 ```
 
@@ -29,55 +29,57 @@ python scripts/plot_roofline.py
 
 ---
 
-## 3. Kaggle Setup & Daily Run (`GPU T4 x2`)
+## 3. Kaggle Setup & Run (`GPU T4 x2`)
 
 1. One-time: **kaggle.com → Profile → Settings → Verify Phone Number**.
 2. **Create → New Notebook** → Right sidebar **Session options**:
    - **Accelerator:** `GPU T4 x2`
    - **Internet:** `ON`
-3. Run these cells:
+3. Run this single cell (handles both fresh sessions and existing clones):
 
 ```python
-# Cell 1: Confirm T4 GPU and nvcc compiler
-!nvidia-smi
-!nvcc --version
-```
+import os
 
-```python
-# Cell 2: First-time clone, compile, and run Week 1
-!git clone https://github.com/Saksham842/cuda-gemm-attention.git
-%cd cuda-gemm-attention
-!make 01_naive
-!./build/01_naive 4096
-```
+if os.path.basename(os.getcwd()) != "cuda-gemm-attention":
+    if not os.path.exists("cuda-gemm-attention"):
+        !git clone https://github.com/Saksham842/cuda-gemm-attention.git
+    os.chdir("cuda-gemm-attention")
 
-```python
-# Cell 3: Subsequent runs after pushing changes from laptop
 !git pull
-!make 01_naive
+!make all
 !./build/01_naive 4096
+!./build/01_naive 2048 --corrupt
+!./build/02_coalesced 4096
+!./build/03_smem_tiled 4096
+!./build/04_reg_blocked 4096
+!./build/04b_reg_blocked_padded 4096
+!./build/05_wmma_fp16 4096
+!./build/05b_wmma_tiled 4096
+!./build/06_tiled_attention 2048
+!make test_edge
 ```
 
 > **Habit:** Always click **Stop Session** (top-right power icon) when done so your ~30 weekly GPU hours do not drain while idle.
 
 ---
 
-## 4. Google Colab Profiling (`ncu`)
+## 4. Google Colab Profiling (`ncu` & `cuobjdump`)
 
-Use Colab for ~5 minutes at the end of each week to capture hardware counters (`SpeedOfLight` & `MemoryWorkloadAnalysis`).
+Use Colab for ~5 minutes to capture hardware counters (`SpeedOfLight`, `MemoryWorkloadAnalysis`) and SASS (`LDSM`/`HMMA`) instructions.
 
 1. **colab.research.google.com → New Notebook**
 2. **Runtime → Change runtime type → `T4 GPU` → Save**
-3. Run Cell 1:
+3. Clone, build, and inspect SASS:
 
 ```python
 !git clone https://github.com/Saksham842/cuda-gemm-attention.git
 %cd cuda-gemm-attention
-!make 01_naive
+!make all
+!make sass
 !ncu --version
 ```
 
-4. Run Cell 2 (use `2048` instead of `4096` so `ncu` finishes in ~15 seconds):
+4. Profile kernels at `2048` (note `ncu` locks the T4 SM clock at `585 MHz`):
 
 ```python
 !ncu --kernel-name naive_sgemm_kernel --launch-skip 3 --launch-count 1 \
@@ -85,22 +87,11 @@ Use Colab for ~5 minutes at the end of each week to capture hardware counters (`
      ./build/01_naive 2048
 ```
 
-*(Optional)* Export `.ncu-rep` to inspect NVIDIA's built-in Roofline in Nsight Compute on Windows:
-```python
-!ncu -o baseline_profile --kernel-name naive_sgemm_kernel --launch-skip 3 --launch-count 1 \
-     --section SpeedOfLight --section MemoryWorkloadAnalysis \
-     ./build/01_naive 2048
-```
-
-> **Habit:** **Runtime → Disconnect and delete runtime** immediately after copying your numbers/screenshots.
+> **Habit:** **Runtime → Disconnect and delete runtime** immediately after copying output.
 
 ---
 
-## 5. Required Screenshots Checklist (`assets/`)
+## 5. Generated Assets (`assets/`)
 
-Save these 4 screenshots in `assets/` for `README.md`:
-
-- [ ] `assets/01_baseline_benchmark.png` *(Kaggle)* — Cell 2 output showing `PASS` (`max_abs_diff < 1e-2`), cuBLAS vs. Naive SGEMM `ms`, `GFLOPS`, and `% of cuBLAS`.
-- [ ] `assets/01_ncu_baseline.png` *(Colab)* — `ncu` terminal table showing `Memory Throughput (%)`, `Compute (SM) Throughput (%)`, and `Sectors/Req`.
-- [ ] `assets/05_final_comparison.png` *(Kaggle, Weeks 3–4)* — Fastest GEMM (`04_reg_blocked` / `05_wmma_fp16`) and `06_tiled_attention` passing verification.
-- [ ] `assets/roofline.png` *(Local)* — Generated via `python scripts/plot_roofline.py` after populating `results/benchmarks.csv`.
+- `assets/gemm_progression.png` *(Local)* — Generated via `python scripts/plot_roofline.py`.
+- `assets/roofline.png` *(Local)* — Generated via `python scripts/plot_roofline.py`.

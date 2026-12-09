@@ -247,8 +247,8 @@ int main(int argc, char** argv) {
     std::vector<float> h_C(num_elems, 0.0f);
     std::vector<float> h_C_ref(num_elems, 0.0f);
 
-    fill_random_half(h_A, -1.0f, 1.0f, 101);
-    fill_random_half(h_B, -1.0f, 1.0f, 202);
+    fill_random_half(h_A, -1.0f, 1.0f, 42);
+    fill_random_half(h_B, -1.0f, 1.0f, 43);
 
     half *d_A = nullptr, *d_B = nullptr;
     float *d_C = nullptr, *d_C_ref = nullptr;
@@ -280,8 +280,8 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes_float, cudaMemcpyDeviceToHost));
 
-    std::printf("Verification: ");
-    if (!verify_matrix(h_C_ref, h_C, 5e-2f, "cublasGemmEx")) {
+    if (!verify_matrix(h_C_ref, h_C, 5e-2f, "cublasGemmEx",
+                       [&](size_t idx) { return cpu_fp64_gemm_half_elem(h_A, h_B, N, idx); })) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));
@@ -290,24 +290,25 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 2. Benchmark cublasGemmEx (5 warmup + 20 timed runs, median)
-    float cublas_ms = benchmark_kernel([&]() {
+    // 2. Benchmark cublasGemmEx & wmma_tiled (5 warmup + 20 timed runs, median & peak)
+    BenchmarkStats ref_stats = benchmark_kernel_stats([&]() {
         cublas_fp16_gemm_row_major(handle, N, d_A, d_B, d_C_ref);
     }, 5, 20);
 
-    // 3. Benchmark wmma_tiled_fp16 (5 warmup + 20 timed runs, median)
-    float kernel_ms = benchmark_kernel([&]() {
+    BenchmarkStats kern_stats = benchmark_kernel_stats([&]() {
         wmma_tiled_fp16_kernel<<<grid, block>>>(N, d_A, d_B, d_C);
         CUDA_CHECK(cudaGetLastError());
     }, 5, 20);
 
-    const double cublas_gflops = gemm_gflops(N, N, N, cublas_ms);
-    const double kernel_gflops = gemm_gflops(N, N, N, kernel_ms);
-    const double pct_cublas = 100.0 * kernel_gflops / cublas_gflops;
+    const double ref_med_gflops = gemm_gflops(N, N, N, ref_stats.median_ms);
+    const double ref_peak_gflops = gemm_gflops(N, N, N, ref_stats.min_ms);
+    const double kern_med_gflops = gemm_gflops(N, N, N, kern_stats.median_ms);
+    const double pct_cublas = 100.0 * kern_med_gflops / ref_med_gflops;
 
-    std::printf("cuBLAS (TC, median):    %.3f ms | %.2f GFLOPS\n", cublas_ms, cublas_gflops);
+    std::printf("cublasGemmEx (median):  %.3f ms | %.2f GFLOPS (peak: %.2f GFLOPS)\n",
+                ref_stats.median_ms, ref_med_gflops, ref_peak_gflops);
     std::printf("wmma_tiled (median):    %.3f ms | %.2f GFLOPS | %.2f%% of cuBLAS\n",
-                kernel_ms, kernel_gflops, pct_cublas);
+                kern_stats.median_ms, kern_med_gflops, pct_cublas);
 
     CUBLAS_CHECK(cublasDestroy(handle));
     CUDA_CHECK(cudaFree(d_A));

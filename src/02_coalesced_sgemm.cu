@@ -45,8 +45,8 @@ int main(int argc, char** argv) {
     std::vector<float> h_C(num_elems, 0.0f);
     std::vector<float> h_C_ref(num_elems, 0.0f);
 
-    fill_random(h_A, -1.0f, 1.0f, 101);
-    fill_random(h_B, -1.0f, 1.0f, 202);
+    fill_random(h_A, -1.0f, 1.0f, 42);
+    fill_random(h_B, -1.0f, 1.0f, 43);
 
     float *d_A = nullptr, *d_B = nullptr, *d_C = nullptr, *d_C_ref = nullptr;
     CUDA_CHECK(cudaMalloc(&d_A, bytes));
@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     cublasHandle_t handle{};
     CUBLAS_CHECK(cublasCreate(&handle));
 
-    // 1. Verify correctness against cuBLAS
+    // 1. Verify correctness against cublasSgemm + CPU FP64 samples
     cublas_sgemm_row_major(handle, N, N, N, d_A, d_B, d_C_ref, alpha, beta);
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(h_C_ref.data(), d_C_ref, bytes, cudaMemcpyDeviceToHost));
@@ -76,8 +76,8 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes, cudaMemcpyDeviceToHost));
 
-    std::printf("Verification: ");
-    if (!verify_matrix(h_C_ref, h_C, 1e-2f, "cublasSgemm")) {
+    if (!verify_matrix(h_C_ref, h_C, 1e-2f, "cublasSgemm",
+                       [&](size_t idx) { return cpu_fp64_gemm_elem(h_A, h_B, N, idx); })) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));
@@ -86,24 +86,25 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 2. Benchmark cuBLAS (5 warmup + 20 timed runs)
-    float cublas_ms = benchmark_kernel([&]() {
+    // 2. Benchmark cublasSgemm & coalesced_sgemm (5 warmup + 20 timed runs, median & peak)
+    BenchmarkStats ref_stats = benchmark_kernel_stats([&]() {
         cublas_sgemm_row_major(handle, N, N, N, d_A, d_B, d_C_ref, alpha, beta);
     }, 5, 20);
 
-    // 3. Benchmark coalesced_sgemm (5 warmup + 20 timed runs)
-    float kernel_ms = benchmark_kernel([&]() {
+    BenchmarkStats kern_stats = benchmark_kernel_stats([&]() {
         coalesced_sgemm_kernel<<<grid, block>>>(N, alpha, d_A, d_B, beta, d_C);
         CUDA_CHECK(cudaGetLastError());
     }, 5, 20);
 
-    const double cublas_gflops = gemm_gflops(N, N, N, cublas_ms);
-    const double kernel_gflops = gemm_gflops(N, N, N, kernel_ms);
-    const double pct_cublas = 100.0 * kernel_gflops / cublas_gflops;
+    const double ref_med_gflops = gemm_gflops(N, N, N, ref_stats.median_ms);
+    const double ref_peak_gflops = gemm_gflops(N, N, N, ref_stats.min_ms);
+    const double kern_med_gflops = gemm_gflops(N, N, N, kern_stats.median_ms);
+    const double pct_cublas = 100.0 * kern_med_gflops / ref_med_gflops;
 
-    std::printf("cuBLAS:          %.3f ms | %.2f GFLOPS\n", cublas_ms, cublas_gflops);
-    std::printf("coalesced_sgemm: %.3f ms | %.2f GFLOPS | %.2f%% of cuBLAS\n",
-                kernel_ms, kernel_gflops, pct_cublas);
+    std::printf("cublasSgemm (median):     %.3f ms | %.2f GFLOPS (peak: %.2f GFLOPS)\n",
+                ref_stats.median_ms, ref_med_gflops, ref_peak_gflops);
+    std::printf("coalesced_sgemm (median): %.3f ms | %.2f GFLOPS | %.2f%% of cuBLAS\n",
+                kern_stats.median_ms, kern_med_gflops, pct_cublas);
 
     CUBLAS_CHECK(cublasDestroy(handle));
     CUDA_CHECK(cudaFree(d_A));

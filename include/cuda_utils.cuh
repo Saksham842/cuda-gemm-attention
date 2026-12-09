@@ -61,6 +61,11 @@ struct GpuTimer {
     }
 };
 
+struct BenchmarkStats {
+    float median_ms = 0.0f;
+    float min_ms = 0.0f;
+};
+
 inline void fill_random(std::vector<float>& buf, float lo = -1.0f, float hi = 1.0f,
                         unsigned int seed = 42) {
     std::mt19937 rng(seed);
@@ -94,10 +99,10 @@ inline void cublas_sgemm_row_major(cublasHandle_t handle, int M, int N, int K,
                              d_C, N));
 }
 
-// Runs `warmup` warmup iterations, then returns the MEDIAN latency (ms) across `iters` timed runs.
-// Using the median reduces noise from Tesla T4 70W TDP thermal/power throttling.
+// Runs `warmup` warmup iterations, then records `iters` timed runs via cudaEventElapsedTime,
+// sorts them, and returns {median_ms, min_ms}.
 template <typename LaunchFn>
-inline float benchmark_kernel(LaunchFn&& fn, int warmup = 5, int iters = 20) {
+inline BenchmarkStats benchmark_kernel_stats(LaunchFn&& fn, int warmup = 5, int iters = 20) {
     for (int i = 0; i < warmup; ++i) {
         fn();
         CUDA_CHECK(cudaGetLastError());
@@ -114,46 +119,88 @@ inline float benchmark_kernel(LaunchFn&& fn, int warmup = 5, int iters = 20) {
     }
 
     std::sort(times_ms.begin(), times_ms.end());
-    if (iters % 2 == 0) {
-        return 0.5f * (times_ms[iters / 2 - 1] + times_ms[iters / 2]);
-    }
-    return times_ms[iters / 2];
+    float median = (iters % 2 == 0)
+                       ? 0.5f * (times_ms[iters / 2 - 1] + times_ms[iters / 2])
+                       : times_ms[iters / 2];
+    return {median, times_ms[0]};
 }
 
-// NaN-safe verification against a named reference buffer.
-// Checks std::isnan() explicitly before computing max_abs_diff < tol.
-inline bool verify_matrix(const std::vector<float>& ref,
+template <typename LaunchFn>
+inline float benchmark_kernel(LaunchFn&& fn, int warmup = 5, int iters = 20) {
+    return benchmark_kernel_stats(static_cast<LaunchFn&&>(fn), warmup, iters).median_ms;
+}
+
+// NaN-safe verification against a named GPU reference buffer, plus 5 side-by-side
+// sample elements compared against a host FP64 (double) computation.
+template <typename CpuFp64Fn>
+inline bool verify_matrix(const std::vector<float>& gpu_ref,
                           const std::vector<float>& got,
-                          float tol = 1e-2f,
-                          const char* ref_name = "cuBLAS") {
-    if (ref.size() != got.size()) {
+                          float tol,
+                          const char* ref_name,
+                          CpuFp64Fn&& cpu_fp64_fn) {
+    if (gpu_ref.size() != got.size()) {
         std::fprintf(stderr, "FAIL (%s): Size mismatch (ref=%zu, got=%zu)\n",
-                     ref_name, ref.size(), got.size());
+                     ref_name, gpu_ref.size(), got.size());
         return false;
     }
 
     float max_abs_diff = 0.0f;
-    for (size_t i = 0; i < ref.size(); ++i) {
-        if (std::isnan(ref[i]) || std::isnan(got[i])) {
-            std::fprintf(stderr, "FAIL (%s): NaN detected at index %zu (ref=%.3e, got=%.3e)\n",
-                         ref_name, i, ref[i], got[i]);
+    for (size_t i = 0; i < gpu_ref.size(); ++i) {
+        if (std::isnan(gpu_ref[i]) || std::isnan(got[i])) {
+            std::fprintf(stderr, "FAIL (%s): NaN detected at index %zu (gpu_ref=%.3e, got=%.3e)\n",
+                         ref_name, i, gpu_ref[i], got[i]);
             return false;
         }
-        float diff = std::fabs(ref[i] - got[i]);
+        float diff = std::fabs(gpu_ref[i] - got[i]);
         if (diff > max_abs_diff) {
             max_abs_diff = diff;
         }
     }
 
+    const size_t n_elems = got.size();
+    const size_t sample_count = (n_elems < 5) ? n_elems : 5;
+    std::printf("Sample elements vs %s & CPU FP64:\n", ref_name);
+    for (size_t s = 0; s < sample_count; ++s) {
+        const size_t idx = (s * (n_elems - 1)) / (sample_count > 1 ? sample_count - 1 : 1);
+        const double cpu_fp64 = cpu_fp64_fn(idx);
+        const double abs_diff = std::fabs(static_cast<double>(got[idx]) - static_cast<double>(gpu_ref[idx]));
+        std::printf("  idx=%zu | kernel=%.6f | gpu_ref=%.6f | cpu_fp64=%.6f | abs_diff=%.3e\n",
+                    idx, got[idx], gpu_ref[idx], cpu_fp64, abs_diff);
+    }
+
     if (max_abs_diff >= tol) {
-        std::printf("FAIL (%s, max_abs_diff=%.3e >= tol=%.3e)\n",
+        std::printf("Verification: FAIL (%s, max_abs_diff=%.3e >= tol=%.3e)\n",
                     ref_name, max_abs_diff, tol);
         return false;
     }
 
-    std::printf("PASS (%s, max_abs_diff=%.3e < tol=%.3e)\n",
+    std::printf("Verification: PASS (%s, max_abs_diff=%.3e < tol=%.3e)\n",
                 ref_name, max_abs_diff, tol);
     return true;
+}
+
+inline double cpu_fp64_gemm_elem(const std::vector<float>& A, const std::vector<float>& B,
+                                 int N, size_t idx) {
+    const int row = static_cast<int>(idx / static_cast<size_t>(N));
+    const int col = static_cast<int>(idx % static_cast<size_t>(N));
+    double acc = 0.0;
+    for (int k = 0; k < N; ++k) {
+        acc += static_cast<double>(A[static_cast<size_t>(row) * N + k]) *
+               static_cast<double>(B[static_cast<size_t>(k) * N + col]);
+    }
+    return acc;
+}
+
+inline double cpu_fp64_gemm_half_elem(const std::vector<half>& A, const std::vector<half>& B,
+                                      int N, size_t idx) {
+    const int row = static_cast<int>(idx / static_cast<size_t>(N));
+    const int col = static_cast<int>(idx % static_cast<size_t>(N));
+    double acc = 0.0;
+    for (int k = 0; k < N; ++k) {
+        acc += static_cast<double>(__half2float(A[static_cast<size_t>(row) * N + k])) *
+               static_cast<double>(__half2float(B[static_cast<size_t>(k) * N + col]));
+    }
+    return acc;
 }
 
 inline double gemm_gflops(int M, int N, int K, float ms) {

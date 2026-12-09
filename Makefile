@@ -6,9 +6,9 @@ LIBS  = -lcublas
 
 BUILD_DIR = build
 
-.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention test_edge run_all clean
+.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 04b_reg_blocked_padded 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention test_edge sass run_all clean
 
-all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention
+all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 04b_reg_blocked_padded 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -25,6 +25,9 @@ $(BUILD_DIR):
 04_reg_blocked: src/04_reg_blocked.cu include/cuda_utils.cuh | $(BUILD_DIR)
 	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/04_reg_blocked $(LIBS)
 
+04b_reg_blocked_padded: src/04b_reg_blocked_padded.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/04b_reg_blocked_padded $(LIBS)
+
 05_wmma_fp16: src/05_wmma_fp16.cu include/cuda_utils.cuh | $(BUILD_DIR)
 	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/05_wmma_fp16 $(LIBS)
 
@@ -37,6 +40,12 @@ $(BUILD_DIR):
 test_edge: 04_reg_blocked 05b_wmma_tiled
 	./$(BUILD_DIR)/04_reg_blocked 4090
 	./$(BUILD_DIR)/05b_wmma_tiled 4090
+
+sass: 05_wmma_fp16 05b_wmma_tiled
+	@echo "=== 05_wmma_fp16 SASS (LDSM / HMMA) ==="
+	cuobjdump -sass $(BUILD_DIR)/05_wmma_fp16 | grep -E "LDSM|HMMA" | head -n 20
+	@echo "=== 05b_wmma_tiled SASS (LDSM / HMMA) ==="
+	cuobjdump -sass $(BUILD_DIR)/05b_wmma_tiled | grep -E "LDSM|HMMA" | head -n 20
 
 run_all: all
 	@for bin in $(BUILD_DIR)/*; do \

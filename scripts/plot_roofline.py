@@ -135,10 +135,10 @@ def plot_roofline():
     bw = 320.0
     fp32_peak = 8100.0
     fp32_cublas = 3632.29
-    fp16_tc_peak = 32500.0
+    fp16_tc_peak = 65000.0
     fp16_tc_cublas = 18567.25
 
-    ax.loglog(ai, np.minimum(bw * ai, fp16_tc_peak), color="#99F6E4", linestyle=":", linewidth=1.6, label="FP16 TC Peak (FP32 Accumulate: 32.50 TFLOPS)")
+    ax.loglog(ai, np.minimum(bw * ai, fp16_tc_peak), color="#99F6E4", linestyle=":", linewidth=1.6, label="FP16/FP32 TC Datasheet Peak (65.00 TFLOPS)")
     ax.loglog(ai, np.minimum(bw * ai, fp16_tc_cublas), color="#0D9488", linestyle="--", linewidth=1.9, label="FP16 TC Sustained (cuBLAS: 18.57 TFLOPS)")
     ax.loglog(ai, np.minimum(bw * ai, fp32_peak), color="#94A3B8", linestyle=":", linewidth=1.6, label="FP32 Theoretical Peak (8.10 TFLOPS)")
     ax.loglog(ai, np.minimum(bw * ai, fp32_cublas), color="#1E293B", linestyle="-", linewidth=2.4, label="FP32 Sustained Roofline (cuBLAS Median: 3.63 TFLOPS | 320 GB/s)")
@@ -175,7 +175,7 @@ def plot_roofline():
     ax.set_xlabel("Ideal Arithmetic Intensity (FLOPs / Byte)", fontsize=11, fontweight="bold", color="#334155")
     ax.set_ylabel("Achieved Performance (GFLOPS)", fontsize=11, fontweight="bold", color="#334155")
     ax.set_xlim(1.5, 5800)
-    ax.set_ylim(25, 55000)
+    ax.set_ylim(25, 95000)
     ax.grid(True, which="both", linestyle=":", alpha=0.5, color="#CBD5E1")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
