@@ -1,12 +1,13 @@
 # cuda-gemm-attention
 
-A step-by-step CUDA C++ project that speeds up matrix multiplication from a slow baseline to near-`cuBLAS` speed (**`55.5x` faster in FP32**, **`93.04%` of same-run median FP32 cuBLAS**; **`76.66%` of FP16 Tensor Core cuBLAS**), plus a **Fused Tiled Attention** kernel that eliminates **`~1,024 MB` (`1.0 GB`) of extra GPU memory traffic**. All kernels were built from scratch and verified in a unified 20-run median sweep on an **NVIDIA Tesla T4 (`sm_75`)**.
+A step-by-step CUDA C++ project that speeds up matrix multiplication from a slow baseline to near-`cuBLAS` speed (**`55.5x` faster in FP32**, **`80.51%–93.04%` of FP32 cuBLAS** depending on baseline—sweep-peak vs. same-run median; **`76.66%` of FP16 Tensor Core cuBLAS**), plus a **Fused Tiled Attention** kernel that eliminates **`~1,024 MB` (`1.0 GB`) of extra GPU memory traffic**. All kernels were built from scratch and verified in a unified 20-run median sweep on an **NVIDIA Tesla T4 (`sm_75`)**.
 
 | Hardware Spec | NVIDIA Tesla T4 (`sm_75`, Turing) |
 | :--- | :--- |
 | **Compute Units** | 40 Streaming Multiprocessors (2,560 FP32 CUDA Cores, 320 Tensor Cores) |
 | **Clocks & Memory** | 1590 MHz SM boost / 5001 MHz memory clock, 16 GB GDDR6 (**320 GB/s** bandwidth) |
 | **Peak Compute** | 8.1 TFLOPS FP32 (~3.71 TFLOPS sustained cuBLAS median / 4.27 TFLOPS sweep-peak at 70W power limit) / **65 TFLOPS** FP16/FP32 Tensor Core datasheet peak (~19.46 TFLOPS sustained cuBLAS median) |
+| **Software / Driver** | CUDA Toolkit & Driver: `TBD` *(record exact `nvcc --version` & `nvidia-smi` driver from Kaggle)* |
 
 ---
 
@@ -23,7 +24,9 @@ A step-by-step CUDA C++ project that speeds up matrix multiplication from a slow
 > **How we measured & checked correctness:**
 > - **Inputs & Timing:** Random `[-1, 1]` floats, 5 warmup runs + **20 timed runs (`median_20`)** at `1590 MHz` SM / `5001 MHz` memory clock. We report both `% of Same-Run Median Ref` and `% of Sweep-Peak Ref` (`4268.29 GFLOPS` FP32 / `3401.91 GFLOPS` at `4090`) to account for T4 70W power/heat throttling.
 > - **Correctness Checks:** Every run checks for `NaN` first, compares every element against GPU `cuBLAS` (`cublasSgemm` `tol = 1e-2` for FP32; `cublasGemmEx` `CUDA_R_16F` -> `CUDA_R_32F` `tol = 5e-2` for FP16; unfused `cuBLAS + Softmax` `tol = 1e-2` for Attention), and prints 5 sample values against a CPU `double`-precision (`fp64`) calculation.
-> - **Why `max_abs_diff = 0.000e+00` at `N = 4096` is real:** Running `./build/01_naive 512 --corrupt` fails loudly (`max_abs_diff = 9.993e-01 >= tol 1.000e-02`, showing `kernel = -14.273718` vs. `gpu_ref = -14.132045` vs. `cpu_fp64 = -14.132047`). At `N = 4096`, samples show `kernel = 22.353989`, `gpu_ref = 22.353989`, and `cpu_fp64 = 22.354027` (~`3.8e-5` rounding drift vs. `double` math). Because Steps `01`–`04b` and `cublasSgemm` add numbers in the exact same `k = 0..4095` order using the same FP32 multiply-add hardware, they match bit-for-bit—while cases with a different addition order (`N = 2048` at `1.526e-04`, `05b` at `4090` at `1.602e-04`, or online softmax in `06` at `2.086e-07`) show small non-zero differences right away.
+> - **Why `max_abs_diff = 0.000e+00` at `N = 4096` is real (FP32 and FP16):**
+>   - **FP32 (`01`–`04b`):** Running `./build/01_naive 512 --corrupt` fails loudly (`max_abs_diff = 9.993e-01 >= tol 1.000e-02`, showing `kernel = -14.273718` vs. `gpu_ref = -14.132045` vs. `cpu_fp64 = -14.132047`). At `N = 4096`, samples show `kernel = 22.353989`, `gpu_ref = 22.353989`, and `cpu_fp64 = 22.354027` (~`3.8e-5` rounding drift vs. `double` math). Because Steps `01`–`04b` and `cublasSgemm` add numbers in the exact same `k = 0..4095` order using the same FP32 multiply-add hardware, they match bit-for-bit.
+>   - **FP16 Tensor Cores (`05a`–`05b`):** Both `05_wmma_fp16` and `05b_wmma_tiled` match `cublasGemmEx` (`CUDA_R_16F` -> `CUDA_R_32F`) bit-for-bit at `N = 4096` (`0.000e+00`) because both execute Turing `HMMA.1688.F32` Tensor Core inner products over `16x16x16` blocks and accumulate in FP32 in the same `K`-order. Whenever reduction or boundary tiling differs (`05b` at `N = 4090` at `1.602e-04`, `N = 2048` at `1.526e-04`, or online softmax in `06` at `2.086e-07`), non-zero rounding differences appear immediately. Both `05a` and `05b` also include 5-sample CPU `double` checks in code.
 
 ### 1. Matrix Multiplication (`4096 x 4096` & `4090 x 4090` Edge Cases)
 
@@ -66,7 +69,7 @@ A step-by-step CUDA C++ project that speeds up matrix multiplication from a slow
 
 - **Coalescing (`01 -> 02`):** Fixing memory reading order along `threadIdx.x` stops L1 cache saturation (`99.89% -> 85.99%`), lifts DRAM speed from `2.96` to `31.81 GB/s`, and cuts cycles **14.1x**.
 - **Occupancy vs. Register Reuse (`03 -> 04`):** `03_smem_tiled` kept `99.97%` of threads active, but stalled on shared memory (`Mem Pipes Busy = 75.30%`). Keeping an `8x8` tile in registers in `04_reg_blocked` lowered active threads to `47.41%`, yet cut `Mem Pipes Busy` to `18.07%` and ran **4.28x** faster (`5.74M` cycles).
-- **Padding Effect (`04 -> 04b`):** Adding `+4` padding (`As[BK][BM + 4]`, `Bs[BK][BN + 4]`) eliminated all **`2,097,152` shared-memory write conflicts (`2.10M -> 0`)** and nudged median speed from `40.304 ms` (`3,410.10 GFLOPS` / `92.08%`) to `39.996 ms` (`3,436.34 GFLOPS` / `93.04%`). Read conflicts stayed at `33,554,432` because 128-bit `float4` (`LDS.128`) reads across the `16 x 16` thread block still hit overlapping memory banks.
+- **Padding Effect (`04 -> 04b`):** Adding `+4` padding (`As[BK][BM + 4]`, `Bs[BK][BN + 4]`) eliminated all **`2,097,152` shared-memory write conflicts (`2.10M -> 0`)** and nudged median speed from `40.304 ms` (`3,410.10 GFLOPS` / `92.08%`) to `39.996 ms` (`3,436.34 GFLOPS` / `93.04%` of same-run median cuBLAS; `80.51%` of sweep-peak cuBLAS). Read conflicts stayed at `33,554,432`, likely due to how 128-bit `float4` (`LDS.128`) vector loads are grouped and serviced across shared-memory banks (not yet isolated with per-instruction `ncu` counters).
 - **Assembly Check (`cuobjdump -sass` on `05a` vs. `05b`):** Both `05_wmma_fp16` and `05b_wmma_tiled` compile `wmma::load_matrix_sync` directly to native Turing matrix-load (`LDSM.16.M88.2` / `LDSM.16.MT88.2`) and Tensor Core math (`HMMA.1688.F32`) instructions. Double-buffering nearly triples Tensor Core activity (`16.94% -> 49.13%`) and cuts data-wait stalls (`short_scoreboard`) **4.3x** (`2.72 -> 0.63` warps/cycle). The rise in instruction-queue stalls (`mio_throttle`: `0.48 -> 2.55` warps/cycle) is not from missing `LDSM` instructions—it happens because `05b` issues 4x more `LDSM` loads per warp (`12` `LDSM` instructions per `BK=32` tile to feed `8` `HMMA` blocks), shifting the bottleneck from memory wait time to how fast the instruction queue can dispatch them.
 
 ---
