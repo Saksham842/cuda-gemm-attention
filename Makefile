@@ -6,9 +6,9 @@ LIBS  = -lcublas
 
 BUILD_DIR = build
 
-.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 06_tiled_attention run_all clean
+.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention test_edge run_all clean
 
-all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 06_tiled_attention
+all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -28,8 +28,15 @@ $(BUILD_DIR):
 05_wmma_fp16: src/05_wmma_fp16.cu include/cuda_utils.cuh | $(BUILD_DIR)
 	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/05_wmma_fp16 $(LIBS)
 
+05b_wmma_tiled: src/05b_wmma_tiled.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/05b_wmma_tiled $(LIBS)
+
 06_tiled_attention: src/06_tiled_attention.cu include/cuda_utils.cuh | $(BUILD_DIR)
 	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/06_tiled_attention $(LIBS)
+
+test_edge: 04_reg_blocked 05b_wmma_tiled
+	./$(BUILD_DIR)/04_reg_blocked 4090
+	./$(BUILD_DIR)/05b_wmma_tiled 4090
 
 run_all: all
 	@for bin in $(BUILD_DIR)/*; do \

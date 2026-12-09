@@ -1,7 +1,7 @@
-// Week 1: Naive SGEMM (Baseline)
+// Step 1: Naive SGEMM (Baseline)
 // Computes C = alpha * (A * B) + beta * C on row-major N x N matrices.
 //
-// Why this is slow (and what Week 2 fixes):
+// Why this is slow (and what Step 2 fixes):
 //   - threadIdx.x maps to `row` and threadIdx.y maps to `col`.
 //   - Consecutive threads in a warp (varying threadIdx.x) step down rows of A and C
 //     with stride N instead of stride 1, causing uncoalesced global memory transactions.
@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes, cudaMemcpyDeviceToHost));
 
     std::printf("Verification: ");
-    if (!verify_matrix(h_C_ref, h_C, 1e-2f)) {
+    if (!verify_matrix(h_C_ref, h_C, 1e-2f, "cublasSgemm")) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));

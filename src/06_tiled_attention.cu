@@ -1,4 +1,4 @@
-// Week 4: Fused Tiled Attention (FlashAttention-style Forward Kernel)
+// Step 6: Fused Tiled Attention (FlashAttention-style Forward Kernel)
 // Computes O = softmax(Q * K^T / sqrt(d)) * V for (batch_heads, N, d).
 //
 // Compares two implementations on the exact same inputs:
@@ -266,7 +266,7 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemcpy(h_O.data(), d_O, qkv_bytes, cudaMemcpyDeviceToHost));
 
     std::printf("Verification: ");
-    if (!verify_matrix(h_O_ref, h_O, 1e-2f)) {
+    if (!verify_matrix(h_O_ref, h_O, 1e-2f, "unfused batched cuBLAS + Softmax")) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_Q));
         CUDA_CHECK(cudaFree(d_K));

@@ -4,6 +4,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -93,6 +94,8 @@ inline void cublas_sgemm_row_major(cublasHandle_t handle, int M, int N, int K,
                              d_C, N));
 }
 
+// Runs `warmup` warmup iterations, then returns the MEDIAN latency (ms) across `iters` timed runs.
+// Using the median reduces noise from Tesla T4 70W TDP thermal/power throttling.
 template <typename LaunchFn>
 inline float benchmark_kernel(LaunchFn&& fn, int warmup = 5, int iters = 20) {
     for (int i = 0; i < warmup; ++i) {
@@ -101,32 +104,39 @@ inline float benchmark_kernel(LaunchFn&& fn, int warmup = 5, int iters = 20) {
     }
     CUDA_CHECK(cudaDeviceSynchronize());
 
+    std::vector<float> times_ms(static_cast<size_t>(iters));
     GpuTimer timer;
-    timer.start();
     for (int i = 0; i < iters; ++i) {
+        timer.start();
         fn();
         CUDA_CHECK(cudaGetLastError());
+        times_ms[static_cast<size_t>(i)] = timer.stop();
     }
-    float total_ms = timer.stop();
-    return total_ms / static_cast<float>(iters);
+
+    std::sort(times_ms.begin(), times_ms.end());
+    if (iters % 2 == 0) {
+        return 0.5f * (times_ms[iters / 2 - 1] + times_ms[iters / 2]);
+    }
+    return times_ms[iters / 2];
 }
 
-// NaN-safe verification against a reference buffer.
+// NaN-safe verification against a named reference buffer.
 // Checks std::isnan() explicitly before computing max_abs_diff < tol.
 inline bool verify_matrix(const std::vector<float>& ref,
                           const std::vector<float>& got,
-                          float tol = 1e-2f) {
+                          float tol = 1e-2f,
+                          const char* ref_name = "cuBLAS") {
     if (ref.size() != got.size()) {
-        std::fprintf(stderr, "FAIL: Size mismatch (ref=%zu, got=%zu)\n",
-                     ref.size(), got.size());
+        std::fprintf(stderr, "FAIL (%s): Size mismatch (ref=%zu, got=%zu)\n",
+                     ref_name, ref.size(), got.size());
         return false;
     }
 
     float max_abs_diff = 0.0f;
     for (size_t i = 0; i < ref.size(); ++i) {
         if (std::isnan(ref[i]) || std::isnan(got[i])) {
-            std::fprintf(stderr, "FAIL: NaN detected at index %zu (ref=%.6f, got=%.6f)\n",
-                         i, ref[i], got[i]);
+            std::fprintf(stderr, "FAIL (%s): NaN detected at index %zu (ref=%.3e, got=%.3e)\n",
+                         ref_name, i, ref[i], got[i]);
             return false;
         }
         float diff = std::fabs(ref[i] - got[i]);
@@ -136,57 +146,13 @@ inline bool verify_matrix(const std::vector<float>& ref,
     }
 
     if (max_abs_diff >= tol) {
-        std::printf("FAIL (max_abs_diff=%.6f >= tol=%.6f)\n", max_abs_diff, tol);
+        std::printf("FAIL (%s, max_abs_diff=%.3e >= tol=%.3e)\n",
+                    ref_name, max_abs_diff, tol);
         return false;
     }
 
-    std::printf("PASS (max_abs_diff=%.6f < tol=%.6f)\n", max_abs_diff, tol);
-    return true;
-}
-
-// Convenience wrapper used by later kernels with both abs and rel tolerances.
-inline bool verify_matrices(const std::vector<float>& ref,
-                            const std::vector<float>& got,
-                            float abs_tol = 1e-2f,
-                            float rel_tol = 1e-3f) {
-    if (ref.size() != got.size()) {
-        std::fprintf(stderr, "FAIL: Size mismatch (ref=%zu, got=%zu)\n",
-                     ref.size(), got.size());
-        return false;
-    }
-    float max_abs_err = 0.0f;
-    float max_rel_err = 0.0f;
-    size_t bad_count = 0;
-    size_t nan_count = 0;
-    for (size_t i = 0; i < ref.size(); ++i) {
-        if (std::isnan(ref[i]) || std::isnan(got[i]) ||
-            std::isinf(ref[i]) || std::isinf(got[i])) {
-            if (nan_count < 5) {
-                std::fprintf(stderr, "NaN/Inf at %zu: ref=%.6f got=%.6f\n",
-                             i, ref[i], got[i]);
-            }
-            ++nan_count;
-            continue;
-        }
-        float abs_err = std::fabs(ref[i] - got[i]);
-        float rel_err = abs_err / (std::fabs(ref[i]) + 1e-6f);
-        max_abs_err = std::fmax(max_abs_err, abs_err);
-        max_rel_err = std::fmax(max_rel_err, rel_err);
-        if (abs_err > abs_tol && rel_err > rel_tol) {
-            if (bad_count < 5) {
-                std::fprintf(stderr, "Mismatch at %zu: ref=%.6f got=%.6f abs_err=%.6f\n",
-                             i, ref[i], got[i], abs_err);
-            }
-            ++bad_count;
-        }
-    }
-    if (nan_count > 0 || bad_count > 0) {
-        std::printf("FAIL (%zu NaN/Inf, %zu mismatches, max_abs=%.6f, max_rel=%.6f)\n",
-                    nan_count, bad_count, max_abs_err, max_rel_err);
-        return false;
-    }
-    std::printf("PASS (max_abs_err=%.6f, max_rel_err=%.6f)\n",
-                max_abs_err, max_rel_err);
+    std::printf("PASS (%s, max_abs_diff=%.3e < tol=%.3e)\n",
+                ref_name, max_abs_diff, tol);
     return true;
 }
 
@@ -200,8 +166,16 @@ inline void print_device_info() {
     CUDA_CHECK(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, dev));
-    std::printf("GPU: %s (sm_%d%d, %d SMs, %.1f GB VRAM)\n",
+
+    int sm_clock_khz = 0;
+    int mem_clock_khz = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&sm_clock_khz, cudaDevAttrClockRate, dev));
+    CUDA_CHECK(cudaDeviceGetAttribute(&mem_clock_khz, cudaDevAttrMemoryClockRate, dev));
+
+    std::printf("GPU: %s (sm_%d%d, %d SMs, %.1f GB VRAM, SM clock: %.0f MHz, Mem clock: %.0f MHz)\n",
                 prop.name, prop.major, prop.minor,
                 prop.multiProcessorCount,
-                static_cast<double>(prop.totalGlobalMem) / (1024.0 * 1024.0 * 1024.0));
+                static_cast<double>(prop.totalGlobalMem) / (1024.0 * 1024.0 * 1024.0),
+                static_cast<double>(sm_clock_khz) / 1000.0,
+                static_cast<double>(mem_clock_khz) / 1000.0);
 }

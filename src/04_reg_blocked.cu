@@ -1,4 +1,4 @@
-// Week 3a: FP32 2D Register-Blocked SGEMM + float4 Vector Loads
+// Step 4: FP32 2D Register-Blocked SGEMM + float4 Vector Loads
 // Computes C = alpha * (A * B) + beta * C on row-major N x N matrices.
 //
 // Bottlenecks fixed vs 03_smem_tiled_sgemm:
@@ -173,7 +173,7 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes, cudaMemcpyDeviceToHost));
 
     std::printf("Verification: ");
-    if (!verify_matrix(h_C_ref, h_C, 1e-2f)) {
+    if (!verify_matrix(h_C_ref, h_C, 1e-2f, "cublasSgemm")) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));

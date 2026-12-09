@@ -1,4 +1,4 @@
-// Week 3b: Mixed-Precision FP16 Tensor Core GEMM via WMMA (nvcuda::wmma)
+// Step 5a: Basic Mixed-Precision FP16 Tensor Core GEMM via WMMA (nvcuda::wmma)
 // Computes C = A * B (FP16 inputs A, B -> FP32 output C) on row-major N x N matrices.
 //
 // Why this breaks past the FP32 ceiling:
@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes_float, cudaMemcpyDeviceToHost));
 
     std::printf("Verification: ");
-    if (!verify_matrix(h_C_ref, h_C, 5e-2f)) {
+    if (!verify_matrix(h_C_ref, h_C, 5e-2f, "cublasGemmEx")) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));

@@ -26,12 +26,13 @@ T4_RIDGE_POINT = T4_FP32_THEORETICAL / T4_BW_GBS  # ~25.3 FLOPs/byte
 
 
 DISPLAY_LABELS = {
-    "naive_sgemm": "01_naive_sgemm",
-    "coalesced_sgemm": "02_coalesced_sgemm",
-    "smem_tiled_sgemm": "03_smem_tiled_sgemm",
-    "reg_blocked": "04_reg_blocked (87.6% cuBLAS)",
-    "wmma_fp16": "05_wmma_fp16",
-    "fused_tiled_attention": "06_tiled_attention",
+    "naive_sgemm": "Step 1: 01_naive_sgemm",
+    "coalesced_sgemm": "Step 2: 02_coalesced_sgemm",
+    "smem_tiled_sgemm": "Step 3: 03_smem_tiled_sgemm",
+    "reg_blocked": "Step 4: 04_reg_blocked (87.6% cuBLAS)",
+    "wmma_fp16": "Step 5a: 05_wmma_fp16",
+    "wmma_tiled": "Step 5b: 05b_wmma_tiled",
+    "fused_tiled_attention": "Step 6: 06_tiled_attention",
 }
 
 

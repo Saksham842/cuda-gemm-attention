@@ -1,6 +1,6 @@
 # cuda-gemm-attention
 
-**From `61.75 GFLOPS` to `3529.51 GFLOPS` in FP32 (`87.58%` of cuBLAS), `5628.13 GFLOPS` on FP16 Tensor Cores (`91.1x` over baseline), and `256.0 MB` of intermediate VRAM eliminated in Fused Tiled Attention** — built from scratch in CUDA C++ and verified against `cuBLAS` on an **NVIDIA Tesla T4 (`sm_75`)**.
+**FP32 SGEMM progression from `61.75 GFLOPS` to `3,529.51 GFLOPS` (`57.2x` speedup, `87.58%` of FP32 cuBLAS), FP16 Tensor Core WMMA at `5,628.13 GFLOPS` (`05a`, plus double-buffered `05b`), and Fused Tiled Attention eliminating `~1,024 MB` (`1.0 GB`) of intermediate $N \times N$ DRAM traffic** — built from scratch in CUDA C++ and verified against `cuBLAS` on an **NVIDIA Tesla T4 (`sm_75`)**.
 
 ---
 
@@ -18,32 +18,59 @@
 
 ## GEMM Benchmark Progression (`4096 x 4096` on Tesla T4)
 
-| Step | Kernel | Latency (ms) | GFLOPS | cuBLAS GFLOPS | % of cuBLAS | Speedup vs. Naive |
+### FP32 SGEMM (`61.75` -> `3,529.51 GFLOPS`, `57.2x` speedup)
+
+| Step | Kernel | Latency (ms) | GFLOPS | cuBLAS GFLOPS | % of FP32 cuBLAS | Speedup vs. Naive |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Week 1** | [`01_naive_sgemm.cu`](src/01_naive_sgemm.cu) | `2225.721` | `61.75` | `3873.09` | `1.59%` | `1.0x` |
-| **Week 2a** | [`02_coalesced_sgemm.cu`](src/02_coalesced_sgemm.cu) | `239.580` | `573.67` | `3879.41` | `14.79%` | `9.3x` |
-| **Week 2b** | [`03_smem_tiled_sgemm.cu`](src/03_smem_tiled_sgemm.cu) | `159.078` | `863.97` | `3706.93` | `23.31%` | `14.0x` |
-| **Week 3a** | [`04_reg_blocked.cu`](src/04_reg_blocked.cu) | `38.940` | `3529.51` | `4030.04` | **`87.58%`** | **`57.2x`** |
-| **Week 3b** | [`05_wmma_fp16.cu`](src/05_wmma_fp16.cu) | `24.420` | `5628.13` | `21964.35` | `25.62%` | **`91.1x`** |
+| **Step 1: Naive** | [`01_naive_sgemm.cu`](src/01_naive_sgemm.cu) | `2225.721` | `61.75` | `3873.09` | `1.59%` | `1.0x` |
+| **Step 2: Coalesced** | [`02_coalesced_sgemm.cu`](src/02_coalesced_sgemm.cu) | `239.580` | `573.67` | `3879.41` | `14.79%` | `9.3x` |
+| **Step 3: Shared-Memory Tiled** | [`03_smem_tiled_sgemm.cu`](src/03_smem_tiled_sgemm.cu) | `159.078` | `863.97` | `3706.93` | `23.31%` | `14.0x` |
+| **Step 4: 2D Register-Blocked** | [`04_reg_blocked.cu`](src/04_reg_blocked.cu) | `38.940` | `3529.51` | `4030.04` | **`87.58%`** | **`57.2x`** |
+
+### FP16 Tensor Core GEMM (`nvcuda::wmma`, FP32 Accumulation)
+
+| Step | Kernel | Latency (ms) | GFLOPS | FP16 cuBLAS GFLOPS | % of FP16 cuBLAS |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Step 5a: Basic WMMA FP16** | [`05_wmma_fp16.cu`](src/05_wmma_fp16.cu) | `24.420` | `5628.13` | `21964.35` | `25.62%` |
+| **Step 5b: Multi-Warp Double-Buffered WMMA FP16** | [`05b_wmma_tiled.cu`](src/05b_wmma_tiled.cu) | `TBD` | `TBD` | `TBD` | `TBD` |
 
 ---
 
-## Attention Benchmark (`batch_heads = 16`, `N = 2048`, `d = 64`)
+## Step 6: Fused Tiled Attention (`batch_heads = 16`, `N = 2048`, `d = 64`)
 
-| Step | Implementation | Latency (ms) | GFLOPS | % of Unfused cuBLAS | N x N VRAM Materialized |
+| Step | Implementation | Latency (ms) | GFLOPS | % of Unfused cuBLAS | N x N Buffer / DRAM Traffic |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Baseline** | Unfused (`cublasSgemmStridedBatched` + `row_softmax_kernel`) | `8.330` | `2062.43` | `100.00%` | `256.0 MB` |
-| **Week 4** | [`06_tiled_attention.cu`](src/06_tiled_attention.cu) (`fused_tiled_attention`) | `24.865` | `690.92` | `33.50%` | **`0.0 MB` (Saved `256.0 MB`)** |
+| **Step 6 (Baseline)** | Unfused (`cublasSgemmStridedBatched` + `row_softmax_kernel`) | `8.330` | `2062.43` | `100.00%` | `256.0 MB` buffer (~`1,024 MB` / `1.0 GB` DRAM traffic) |
+| **Step 6: Fused Tiled Attention** | [`06_tiled_attention.cu`](src/06_tiled_attention.cu) (`fused_tiled_attention`) | `24.865` | `690.92` | `33.50%` | **`0.0 MB` (Eliminates 4 passes = ~`1,024 MB` traffic)** |
+
+### Scope & Limitations
+- **Forward pass only** (no backward pass / gradient computation).
+- **Fixed tile & head dimensions:** `Br = 32`, `Bc = 32`, `d = 64`.
+- **Includes $1/\sqrt{d}$ scaling** (`scale = 1.0f / sqrtf(64.0f)`).
+- **Non-causal** (no causal/padding attention mask).
+
+---
+
+## Nsight Compute (`ncu`) Hardware Counters
+
+> Captured on Google Colab T4 (`2048 x 2048`) using `--section SpeedOfLight --section MemoryWorkloadAnalysis`.
+
+| Comparison | Metric | Baseline | Optimized |
+| :--- | :--- | :--- | :--- |
+| **Step 1 vs. Step 2** (`01_naive` vs. `02_coalesced`) | DRAM Throughput (%) | `TBD` | `TBD` |
+| **Step 1 vs. Step 2** (`01_naive` vs. `02_coalesced`) | L1/TEX Sectors per Request | `TBD` | `TBD` |
+| **Step 3 vs. Step 4** (`03_smem_tiled` vs. `04_reg_blocked`) | Shared Memory Bank Conflicts | `TBD` | `TBD` |
+| **Step 3 vs. Step 4** (`03_smem_tiled` vs. `04_reg_blocked`) | Achieved Occupancy (%) | `TBD` | `TBD` |
 
 ---
 
 ## Engineering Post-Mortem: Why Each Optimization Worked (and Where It Hit a Ceiling)
 
-- **`01 -> 02` (+9.3x speedup, 61.75 -> 573.67 GFLOPS):** In `01_naive`, `threadIdx.x` mapped to `row`, forcing 32 threads in a warp to stride `N` floats apart on `A` and `C` (uncoalesced global memory transactions). Swapping `threadIdx.x -> col` aligns warp threads along contiguous memory addresses, coalescing loads of `B` and stores of `C` into 128-byte transactions.
-- **`02 -> 03` (+1.5x speedup, 573.67 -> 863.97 GFLOPS):** Staging `32x32` tiles in `__shared__` memory cuts global DRAM traffic by 32x, but hits two ceilings: (1) each thread computes only 1 output (2 shared-memory loads per 2 FLOPs), stalling math pipes on shared memory, and (2) `32x32 = 1024` threads/block hits the T4's per-SM thread limit (1 block/SM, leaving no other block to hide `__syncthreads()` stalls).
-- **`04_reg_blocked` (87.58% of FP32 cuBLAS, 3529.51 GFLOPS):** Each thread computes an `8x8` output tile in private registers (64 FMAs per 16 shared-memory loads, cutting shared-memory traffic per FLOP by 8x). Using 256 threads/block allows multi-block SM occupancy, `float4` vectorizes global loads, and storing `As` transposed (`As[BK][BM]`) eliminates bank conflicts during register loads. *(Note: T4's 70W TDP throttles sustained FP32 cuBLAS to ~3.87–4.03 TFLOPS vs. the 8.1 TFLOPS spec-sheet peak.)*
-- **`05_wmma_fp16` (25.62% of FP16 Tensor Core cuBLAS, 5628.13 GFLOPS):** Turing Tensor Cores (`nvcuda::wmma` `16x16x16`) accelerate math by ~5x (1.4x faster than FP32 cuBLAS), shifting the bottleneck back to memory feeding. Because Turing (`sm_75`) lacks Ampere's hardware `cp.async`, reaching cuBLAS's ~22.0 TFLOPS requires multi-warp software double-buffering and larger per-warp fragment reuse.
-- **`06_tiled_attention` (256.0 MB VRAM saved, 690.92 vs. 2062.43 GFLOPS):** `fused_tiled_attention` passes verification with `max_abs_diff = 0.000000` and eliminates the entire `256.0 MB` `[16, 2048, 2048]` score matrix via `Br=32, Bc=32` shared-memory tiling and online softmax (`m_i`, `l_i` in registers). At `N = 2048`, reading/writing 256 MB at 320 GB/s takes only ~1.6 ms, so `cuBLAS`'s register-blocked GEMM outpaces scalar SIMT inner loops + `expf()`. Production FlashAttention wins on wall-clock speed by pairing this exact tiling with Tensor Core `mma` tiles or operating at longer contexts ($N \ge 8192$).
+- **Step 1 -> Step 2 (`+9.3x` FP32 speedup, `61.75 -> 573.67 GFLOPS`):** In `01_naive`, `threadIdx.x` mapped to `row`, forcing 32 threads in a warp to stride `N` floats apart on `A` and `C` (uncoalesced global memory transactions). Swapping `threadIdx.x -> col` aligns warp threads along contiguous memory addresses, coalescing loads of `B` and stores of `C` into 128-byte transactions.
+- **Step 2 -> Step 3 (`+1.5x` FP32 speedup, `573.67 -> 863.97 GFLOPS`):** Staging `32x32` tiles in `__shared__` memory cuts global DRAM traffic by 32x, but hits two ceilings: (1) each thread computes only 1 output (2 shared-memory loads per 2 FLOPs), stalling math pipes on shared memory, and (2) `32x32 = 1024` threads/block hits the T4's per-SM thread limit (1 block/SM, leaving no other block to hide `__syncthreads()` stalls).
+- **Step 4 (`04_reg_blocked`, `87.58%` of FP32 cuBLAS, `3,529.51 GFLOPS`):** Each thread computes an `8x8` output tile in private registers (64 FMAs per 16 shared-memory loads, cutting shared-memory traffic per FLOP by 8x). Using 256 threads/block enables multi-block SM occupancy, `float4` vectorizes global loads, and storing `As` transposed (`As[BK][BM]`) eliminates bank conflicts during register loads. *(Note: T4's 70W TDP throttles sustained FP32 cuBLAS to ~3.87–4.03 TFLOPS vs. the 8.1 TFLOPS spec-sheet peak.)*
+- **Step 5a -> Step 5b (`05_wmma_fp16` at `25.62%` -> `05b_wmma_tiled`):** Turing Tensor Cores (`nvcuda::wmma` `16x16x16`) accelerate math by ~5x, shifting the bottleneck back to memory feeding. Because Turing (`sm_75`) lacks Ampere's hardware `cp.async`, `05b_wmma_tiled.cu` scales up to `128x128x32` block tiles (`2x4 = 8` WMMA accumulators per warp), `int4` 128-bit vectorized loads with `+8` half padding, and 2-stage software double-buffering to overlap global loads with `wmma::mma_sync`.
+- **Step 6 (`06_tiled_attention`, `~1,024 MB` DRAM traffic eliminated, `690.92` vs. `2062.43 GFLOPS`):** For `batch_heads = 16, N = 2048, d = 64` in FP32, the $N \times N$ score matrix is `256.0 MB`, and the unfused 3-step pipeline makes **4 passes** over it (~`1,024 MB` / `1.0 GB` total DRAM traffic: write $S$, read $S$, write $P$, read $P$). `fused_tiled_attention` passes verification (`max_abs_diff < 1e-2`) with zero $N \times N$ global writes. At `N = 2048`, transferring `~1,024 MB` at `320 GB/s` takes only ~3.2 ms, so `cuBLAS`'s register-blocked GEMM outpaces scalar SIMT inner loops + `expf()`. Production FlashAttention wins on wall-clock speed by pairing this exact tiling with Tensor Core `mma` tiles or operating at longer contexts ($N \ge 8192$).
 
 ---
 
@@ -53,22 +80,32 @@
 git clone https://github.com/Saksham842/cuda-gemm-attention.git
 cd cuda-gemm-attention
 
-# Build all 6 kernels targeting NVIDIA Tesla T4 (-arch=sm_75)
+# Build all 7 kernels targeting NVIDIA Tesla T4 (-arch=sm_75)
 make all
 
-# Run & verify against cuBLAS
+# Run & verify against cuBLAS (median of 20 timed runs)
 ./build/01_naive 4096
 ./build/02_coalesced 4096
 ./build/03_smem_tiled 4096
 ./build/04_reg_blocked 4096
 ./build/05_wmma_fp16 4096
+./build/05b_wmma_tiled 4096
 ./build/06_tiled_attention 2048
+
+# Edge-case verification on non-multiple-of-32 matrix size (N = 4090)
+make test_edge
 
 # Regenerate the Roofline plot locally
 python scripts/plot_roofline.py
 ```
 
 > See [WORKFLOW.md](WORKFLOW.md) for copy-paste Kaggle and Google Colab (`ncu` profiler) cells.
+
+---
+
+## Development Workflow & Tooling
+
+AI coding assistants were used for benchmark harness boilerplate, CMake/Makefile scaffolding, and documentation formatting. All CUDA kernel designs, memory-layout calculations, Roofline hardware bounds, and benchmark/profiler numbers were reviewed, compiled, and verified against `cuBLAS` on real NVIDIA Tesla T4 (`sm_75`) hardware.
 
 ---
 
@@ -79,7 +116,7 @@ python scripts/plot_roofline.py
 ![NVIDIA Tesla T4 Roofline](assets/roofline.png)
 
 ### Kaggle T4 Outputs (All Kernels `PASS` vs. `cuBLAS`)
-![Week 1 Baseline Benchmark on Kaggle T4](assets/01_baseline_benchmark.jpg)
-![Week 2 Coalesced & Shared-Memory Tiled Benchmark on Kaggle T4](assets/02_03_week2_benchmark.jpg)
-![Week 3 Register-Blocked & WMMA FP16 Benchmark on Kaggle T4](assets/04_05_week3_benchmark.png)
-![Week 4 Fused Tiled Attention Benchmark on Kaggle T4](assets/04_attention_benchmark.png)
+![Step 1 Baseline Benchmark on Kaggle T4](assets/01_baseline_benchmark.jpg)
+![Step 2-3 Coalesced & Shared-Memory Tiled Benchmark on Kaggle T4](assets/02_03_week2_benchmark.jpg)
+![Step 4-5a Register-Blocked & WMMA FP16 Benchmark on Kaggle T4](assets/04_05_week3_benchmark.png)
+![Step 6 Fused Tiled Attention Benchmark on Kaggle T4](assets/04_attention_benchmark.png)

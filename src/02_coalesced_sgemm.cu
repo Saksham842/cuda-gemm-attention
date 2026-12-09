@@ -1,4 +1,4 @@
-// Week 2a: Coalesced SGEMM
+// Step 2: Coalesced SGEMM
 // Computes C = alpha * (A * B) + beta * C on row-major N x N matrices.
 //
 // Bottleneck fixed vs 01_naive_sgemm:
@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes, cudaMemcpyDeviceToHost));
 
     std::printf("Verification: ");
-    if (!verify_matrix(h_C_ref, h_C, 1e-2f)) {
+    if (!verify_matrix(h_C_ref, h_C, 1e-2f, "cublasSgemm")) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));
