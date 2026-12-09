@@ -1,9 +1,11 @@
-step,kernel,size,latency_ms,gflops,cublas_gflops,pct_cublas,notes
-Step 1,naive_sgemm,4096,2225.721,61.75,3873.09,1.59,Uncoalesced global reads (threadIdx.x mapped to row)
-Step 2,coalesced_sgemm,4096,239.580,573.67,3879.41,14.79,Coalesced global reads (threadIdx.x mapped to col)
-Step 3,smem_tiled_sgemm,4096,159.078,863.97,3706.93,23.31,32x32 shared-memory tiling
-Step 4,reg_blocked,4096,38.940,3529.51,4030.04,87.58,BM=128 BN=128 BK=8 TM=8 TN=8 2D register blocking + float4 loads
-Step 5a,wmma_fp16,4096,24.420,5628.13,21964.35,25.62,Basic FP16 Tensor Cores (wmma 16x16x16) with FP32 accumulation
-Step 5b,wmma_tiled,4096,8.590,16008.64,20893.02,76.62,BM=128 BN=128 BK=32 8-warp double-buffered WMMA FP16 + int4 loads
-Step 6_ref,unfused_attention,2048,8.330,2062.43,2062.43,100.00,Batched cuBLAS QK^T + Softmax + PV (256.0 MB buffer / ~1024 MB DRAM traffic)
-Step 6,fused_tiled_attention,2048,24.865,690.92,2062.43,33.50,FlashAttention-style shared-memory tiling + online softmax (0 MB N^2 VRAM; 256.0 MB buffer saved)
+step,kernel,size,aggregation,latency_ms,gflops,cublas_gflops,pct_cublas,max_abs_diff,notes
+01,naive_sgemm,4096,mean_20,2219.628,61.92,4167.59,1.49,0.000e+00,Uncoalesced global reads
+02,coalesced_sgemm,4096,mean_20,261.728,525.12,3668.64,14.31,0.000e+00,Coalesced global reads along threadIdx.x
+03,smem_tiled_sgemm,4096,mean_20,171.336,802.16,3595.94,22.31,0.000e+00,32x32 shared-memory tiling
+04,reg_blocked,4096,mean_20,43.647,3148.87,3523.09,89.38,0.000e+00,BM=128 BN=128 BK=8 TM=8 TN=8 2D register blocking + float4
+04_edge,reg_blocked,4090,mean_20,47.477,2882.18,3551.11,81.16,0.000e+00,Non-multiple-of-32 edge test
+05a,wmma_fp16,4096,mean_20,26.927,5104.06,18371.17,27.78,0.000e+00,Single-tile FP16 WMMA (FP32 accumulate)
+05b,wmma_tiled,4096,median_20,9.745,14102.94,18567.25,75.96,0.000e+00,128x128 8-warp double-buffered padded WMMA FP16
+05b_edge,wmma_tiled,4090,median_20,14.048,9740.26,15038.71,64.77,1.450e-04,Non-multiple-of-32 edge test
+06_ref,unfused_attention,2048,mean_20,9.814,1750.62,1750.62,100.00,0.000e+00,Batched cuBLAS QK^T + Softmax + PV (~1024 MB 4-pass traffic)
+06,fused_tiled_attention,2048,mean_20,25.378,676.97,1750.62,38.67,1.788e-07,Shared-memory tiling + online softmax (256 MB VRAM saved)
