@@ -2,3 +2,5 @@ step,kernel,size,latency_ms,gflops,cublas_gflops,pct_cublas,notes
 01,naive_sgemm,4096,2225.721,61.75,3873.09,1.59,Uncoalesced global reads (threadIdx.x mapped to row)
 02a,coalesced_sgemm,4096,239.580,573.67,3879.41,14.79,Coalesced global reads (threadIdx.x mapped to col)
 02b,smem_tiled_sgemm,4096,159.078,863.97,3706.93,23.31,32x32 shared-memory tiling
+03a,reg_blocked,4096,38.940,3529.51,4030.04,87.58,BM=128 BN=128 BK=8 TM=8 TN=8 2D register blocking + float4 loads
+03b,wmma_fp16,4096,24.420,5628.13,21964.35,25.62,FP16 Tensor Cores (wmma 16x16x16) with FP32 accumulation

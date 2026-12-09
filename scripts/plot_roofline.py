@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 Plot achieved GFLOPS from results/benchmarks.csv against the NVIDIA Tesla T4
-Roofline Model (~8.1 TFLOPS FP32 peak, 320 GB/s memory bandwidth, ridge point
-~25.3 FLOPs/byte) and save to assets/roofline.png.
-
-Usage:
-    python scripts/plot_roofline.py
-    python scripts/plot_roofline.py --csv results/benchmarks.csv --out assets/roofline.png
+Roofline Model:
+  - 320 GB/s GDDR6 DRAM bandwidth
+  - ~8.1 TFLOPS FP32 theoretical peak (ridge point ~25.3 FLOPs/byte)
+  - ~4.03 TFLOPS sustained FP32 cuBLAS ceiling (70W TDP power-limited)
+  - ~22.0 TFLOPS FP16 Tensor Core cuBLAS ceiling
+and save to assets/roofline.png.
 """
 
 import argparse
@@ -19,25 +19,24 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-# NVIDIA Tesla T4 (Turing sm_75) hardware ceilings
-T4_BW_GBS = 320.0            # 320 GB/s GDDR6 memory bandwidth
-T4_FP32_PEAK_GFLOPS = 8100.0 # ~8.1 TFLOPS FP32 peak
-T4_RIDGE_POINT = T4_FP32_PEAK_GFLOPS / T4_BW_GBS  # ~25.3 FLOPs/byte
+T4_BW_GBS = 320.0               # 320 GB/s GDDR6
+T4_FP32_THEORETICAL = 8100.0    # 8.1 TFLOPS spec-sheet FP32 peak
+T4_FP32_SUSTAINED = 4030.04     # ~4.03 TFLOPS sustained cuBLAS FP32 on T4 (70W TDP)
+T4_FP16_TC_CUBLAS = 21964.35    # ~22.0 TFLOPS sustained cuBLAS FP16 TC on T4
+T4_RIDGE_POINT = T4_FP32_THEORETICAL / T4_BW_GBS  # ~25.3 FLOPs/byte
 
 
 def estimate_arithmetic_intensity(size_str: str, kernel_name: str) -> float:
     """
-    Estimate arithmetic intensity (FLOPs / byte) for square N x N GEMM:
-      FLOPs = 2 * N^3
-      FP32 bytes (read A, read B, write C) = 3 * N^2 * 4 = 12 * N^2
-      => AI = N / 6
-    For FP16 inputs + FP32 output (wmma):
-      Bytes = 2 * N^2 * 2 + N^2 * 4 = 8 * N^2
-      => AI = N / 4
+    Estimate arithmetic intensity (FLOPs / byte):
+      - Square N x N FP32 GEMM: 2*N^3 / (3*N^2*4) = N / 6
+      - Square N x N FP16->FP32 WMMA GEMM: 2*N^3 / (2*N^2*2 + N^2*4) = N / 4
+      - Fused Tiled Attention (BH, N, d=64): 4*N^2*d / (4*N*d*4) = N / 4
     """
     nums = [int(x) for x in re.findall(r"\d+", size_str or "")]
     n = nums[0] if nums else 4096
-    if "wmma" in kernel_name.lower() or "fp16" in kernel_name.lower():
+    k_low = kernel_name.lower()
+    if "wmma" in k_low or "fp16" in k_low or "attention" in k_low:
         return n / 4.0
     return n / 6.0
 
@@ -75,33 +74,40 @@ def load_benchmarks(csv_path: Path):
 
 
 def plot_roofline(rows, out_path: Path):
-    fig, ax = plt.subplots(figsize=(10, 6), dpi=150)
+    fig, ax = plt.subplots(figsize=(10.5, 6.5), dpi=150)
 
-    ai_x = np.logspace(-1, 3.2, 500)
+    ai_x = np.logspace(-1, 3.2, 600)
     mem_roof = T4_BW_GBS * ai_x
-    fp32_roof = np.minimum(mem_roof, T4_FP32_PEAK_GFLOPS)
 
-    ax.loglog(ai_x, fp32_roof, "-", color="#0f172a", linewidth=2.4,
-              label=f"T4 FP32 Roofline ({T4_FP32_PEAK_GFLOPS/1000:.1f} TFLOPS, {T4_BW_GBS:.0f} GB/s)")
+    fp16_roof = np.minimum(mem_roof, T4_FP16_TC_CUBLAS)
+    fp32_theo_roof = np.minimum(mem_roof, T4_FP32_THEORETICAL)
+    fp32_sust_roof = np.minimum(mem_roof, T4_FP32_SUSTAINED)
 
-    # Mark the ridge point (~25.3 FLOPs/byte)
+    ax.loglog(ai_x, fp16_roof, "--", color="#2563eb", linewidth=2.0,
+              label="T4 FP16 Tensor Core cuBLAS (~22.0 TFLOPS)")
+    ax.loglog(ai_x, fp32_theo_roof, "-", color="#0f172a", linewidth=2.2,
+              label="T4 FP32 Theoretical Peak (8.1 TFLOPS, 320 GB/s)")
+    ax.loglog(ai_x, fp32_sust_roof, "-.", color="#dc2626", linewidth=1.8,
+              label="T4 FP32 Sustained cuBLAS (~4.03 TFLOPS, 70W TDP)")
+
     ax.axvline(T4_RIDGE_POINT, color="#64748b", linestyle=":", linewidth=1.2,
-               label=f"Ridge Point ({T4_RIDGE_POINT:.1f} FLOPs/byte)")
-    ax.scatter([T4_RIDGE_POINT], [T4_FP32_PEAK_GFLOPS], color="#64748b", s=40, zorder=4)
+               label=f"FP32 Ridge Point (~{T4_RIDGE_POINT:.1f} FLOPs/byte)")
 
     if rows:
         colors = plt.cm.tab10(np.linspace(0, 1, max(len(rows), 1)))
         for idx, r in enumerate(rows):
-            ax.scatter(r["ai"], r["gflops"], s=95, color=colors[idx],
+            # Slight horizontal jitter if multiple 4096 FP32 GEMMs share identical AI
+            x_val = r["ai"] * (1.0 + 0.03 * (idx - len(rows) / 2.0))
+            ax.scatter(x_val, r["gflops"], s=100, color=colors[idx],
                        edgecolors="black", zorder=5)
-            label = f"{r['kernel']} ({r['gflops']:.1f} GFLOPS)"
-            ax.annotate(label, (r["ai"], r["gflops"]),
-                        textcoords="offset points", xytext=(8, 6),
+            label = f"{r['kernel']} ({r['gflops']:.0f} GF/s)"
+            offset_y = 8 if idx % 2 == 0 else -14
+            ax.annotate(label, (x_val, r["gflops"]),
+                        textcoords="offset points", xytext=(8, offset_y),
                         fontsize=8.5, fontweight="medium")
     else:
         ax.text(0.5, 0.25,
-                "No measured rows in results/benchmarks.csv yet.\n"
-                "Run ./build/01_naive on a T4 GPU and log results to results/benchmarks.csv.",
+                "No measured rows in results/benchmarks.csv yet.",
                 transform=ax.transAxes, ha="center", va="center",
                 fontsize=10, bbox=dict(boxstyle="round,pad=0.5", fc="#f8fafc", ec="#cbd5e1"))
 
@@ -109,10 +115,10 @@ def plot_roofline(rows, out_path: Path):
                  fontsize=13, fontweight="bold", pad=12)
     ax.set_xlabel("Arithmetic Intensity (FLOPs / Byte)", fontsize=11)
     ax.set_ylabel("Achieved Performance (GFLOPS)", fontsize=11)
-    ax.set_xlim(0.1, 1500)
-    ax.set_ylim(1, 20000)
+    ax.set_xlim(0.2, 1600)
+    ax.set_ylim(10, 45000)
     ax.grid(True, which="both", linestyle="--", linewidth=0.5, alpha=0.5)
-    ax.legend(loc="lower right", frameon=True)
+    ax.legend(loc="lower right", frameon=True, fontsize=8.5)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
