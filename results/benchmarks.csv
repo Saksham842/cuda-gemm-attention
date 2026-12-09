@@ -4,3 +4,5 @@ step,kernel,size,latency_ms,gflops,cublas_gflops,pct_cublas,notes
 02b,smem_tiled_sgemm,4096,159.078,863.97,3706.93,23.31,32x32 shared-memory tiling
 03a,reg_blocked,4096,38.940,3529.51,4030.04,87.58,BM=128 BN=128 BK=8 TM=8 TN=8 2D register blocking + float4 loads
 03b,wmma_fp16,4096,24.420,5628.13,21964.35,25.62,FP16 Tensor Cores (wmma 16x16x16) with FP32 accumulation
+04_ref,unfused_attention,2048,8.330,2062.43,2062.43,100.00,Batched cuBLAS QK^T + Softmax + PV (256.0 MB intermediate VRAM)
+04,fused_tiled_attention,2048,24.865,690.92,2062.43,33.50,FlashAttention-style shared-memory tiling + online softmax (0 MB N^2 VRAM; 256.0 MB saved)

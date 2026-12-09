@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
 Plot achieved GFLOPS from results/benchmarks.csv against the NVIDIA Tesla T4
-Roofline Model:
+Roofline Model (300 dpi) and save to assets/roofline.png:
   - 320 GB/s GDDR6 DRAM bandwidth
   - ~8.1 TFLOPS FP32 theoretical peak (ridge point ~25.3 FLOPs/byte)
   - ~4.03 TFLOPS sustained FP32 cuBLAS ceiling (70W TDP power-limited)
   - ~22.0 TFLOPS FP16 Tensor Core cuBLAS ceiling
-and save to assets/roofline.png.
 """
 
 import argparse
@@ -26,13 +25,17 @@ T4_FP16_TC_CUBLAS = 21964.35    # ~22.0 TFLOPS sustained cuBLAS FP16 TC on T4
 T4_RIDGE_POINT = T4_FP32_THEORETICAL / T4_BW_GBS  # ~25.3 FLOPs/byte
 
 
+DISPLAY_LABELS = {
+    "naive_sgemm": "01_naive_sgemm",
+    "coalesced_sgemm": "02_coalesced_sgemm",
+    "smem_tiled_sgemm": "03_smem_tiled_sgemm",
+    "reg_blocked": "04_reg_blocked (87.6% cuBLAS)",
+    "wmma_fp16": "05_wmma_fp16",
+    "fused_tiled_attention": "06_tiled_attention",
+}
+
+
 def estimate_arithmetic_intensity(size_str: str, kernel_name: str) -> float:
-    """
-    Estimate arithmetic intensity (FLOPs / byte):
-      - Square N x N FP32 GEMM: 2*N^3 / (3*N^2*4) = N / 6
-      - Square N x N FP16->FP32 WMMA GEMM: 2*N^3 / (2*N^2*2 + N^2*4) = N / 4
-      - Fused Tiled Attention (BH, N, d=64): 4*N^2*d / (4*N*d*4) = N / 4
-    """
     nums = [int(x) for x in re.findall(r"\d+", size_str or "")]
     n = nums[0] if nums else 4096
     k_low = kernel_name.lower()
@@ -50,8 +53,9 @@ def load_benchmarks(csv_path: Path):
     with csv_path.open("r", newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
+            step = (row.get("step") or "").strip()
             kernel = (row.get("kernel") or "").strip()
-            if not kernel or kernel.startswith("#"):
+            if not kernel or kernel.startswith("#") or step.endswith("_ref"):
                 continue
             try:
                 latency_ms = float(row["latency_ms"])
@@ -62,19 +66,18 @@ def load_benchmarks(csv_path: Path):
             size_str = (row.get("size") or "").strip()
             ai = estimate_arithmetic_intensity(size_str, kernel)
             rows.append({
-                "step": (row.get("step") or "").strip(),
-                "kernel": kernel,
+                "step": step,
+                "kernel": DISPLAY_LABELS.get(kernel, kernel),
                 "size": size_str,
                 "latency_ms": latency_ms,
                 "gflops": gflops,
-                "pct_cublas": (row.get("pct_cublas") or "").strip(),
                 "ai": ai,
             })
     return rows
 
 
 def plot_roofline(rows, out_path: Path):
-    fig, ax = plt.subplots(figsize=(10.5, 6.5), dpi=150)
+    fig, ax = plt.subplots(figsize=(11, 6.5), dpi=300)
 
     ai_x = np.logspace(-1, 3.2, 600)
     mem_roof = T4_BW_GBS * ai_x
@@ -93,36 +96,40 @@ def plot_roofline(rows, out_path: Path):
     ax.axvline(T4_RIDGE_POINT, color="#64748b", linestyle=":", linewidth=1.2,
                label=f"FP32 Ridge Point (~{T4_RIDGE_POINT:.1f} FLOPs/byte)")
 
+    # Custom label offsets so every point is crisp and non-overlapping
+    offsets = [
+        (10, -4),   # 01_naive_sgemm
+        (10, -4),   # 02_coalesced_sgemm
+        (10, -4),   # 03_smem_tiled_sgemm
+        (-155, -14),# 04_reg_blocked
+        (-110, 10), # 05_wmma_fp16
+        (-130, -14),# 06_tiled_attention
+    ]
+
     if rows:
-        colors = plt.cm.tab10(np.linspace(0, 1, max(len(rows), 1)))
+        colors = plt.cm.tab10(np.linspace(0, 0.7, max(len(rows), 1)))
         for idx, r in enumerate(rows):
-            # Slight horizontal jitter if multiple 4096 FP32 GEMMs share identical AI
-            x_val = r["ai"] * (1.0 + 0.03 * (idx - len(rows) / 2.0))
-            ax.scatter(x_val, r["gflops"], s=100, color=colors[idx],
-                       edgecolors="black", zorder=5)
-            label = f"{r['kernel']} ({r['gflops']:.0f} GF/s)"
-            offset_y = 8 if idx % 2 == 0 else -14
-            ax.annotate(label, (x_val, r["gflops"]),
-                        textcoords="offset points", xytext=(8, offset_y),
-                        fontsize=8.5, fontweight="medium")
-    else:
-        ax.text(0.5, 0.25,
-                "No measured rows in results/benchmarks.csv yet.",
-                transform=ax.transAxes, ha="center", va="center",
-                fontsize=10, bbox=dict(boxstyle="round,pad=0.5", fc="#f8fafc", ec="#cbd5e1"))
+            ax.scatter(r["ai"], r["gflops"], s=110, color=colors[idx],
+                       edgecolors="black", linewidth=0.9, zorder=5)
+            ox, oy = offsets[idx] if idx < len(offsets) else (8, 6)
+            label = f"{r['kernel']}\n({r['gflops']:.2f} GFLOPS)"
+            ax.annotate(label, (r["ai"], r["gflops"]),
+                        textcoords="offset points", xytext=(ox, oy),
+                        fontsize=8.2, fontweight="medium",
+                        arrowprops=dict(arrowstyle="-", color="#94a3b8", lw=0.7))
 
     ax.set_title("NVIDIA Tesla T4 (sm_75) Roofline Model — cuda-gemm-attention",
-                 fontsize=13, fontweight="bold", pad=12)
+                 fontsize=13.5, fontweight="bold", pad=12)
     ax.set_xlabel("Arithmetic Intensity (FLOPs / Byte)", fontsize=11)
     ax.set_ylabel("Achieved Performance (GFLOPS)", fontsize=11)
-    ax.set_xlim(0.2, 1600)
-    ax.set_ylim(10, 45000)
+    ax.set_xlim(0.2, 1800)
+    ax.set_ylim(15, 45000)
     ax.grid(True, which="both", linestyle="--", linewidth=0.5, alpha=0.5)
     ax.legend(loc="lower right", frameon=True, fontsize=8.5)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
-    fig.savefig(out_path)
+    fig.savefig(out_path, dpi=300)
     print(f"Saved roofline plot to {out_path}")
 
 
