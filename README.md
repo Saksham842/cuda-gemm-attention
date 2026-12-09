@@ -74,7 +74,8 @@ python scripts/plot_roofline.py
 
 ## Roofline Model & Kaggle Verification Screenshots
 
-### NVIDIA Tesla T4 Roofline Model
+### GEMM Optimization Journey & Roofline Model
+![CUDA Matrix Multiplication Optimization Journey on Tesla T4](assets/gemm_optimization_journey.png)
 ![NVIDIA Tesla T4 Roofline](assets/roofline.png)
 
 ### Kaggle T4 Outputs (All Kernels `PASS` vs. `cuBLAS`)
