@@ -1,70 +1,49 @@
 # cuda-gemm-attention
 
-Progressive CUDA kernel optimization from **Naive SGEMM** to **Tensor Core WMMA GEMM** and **Fused Tiled Attention** (FlashAttention-style online softmax), targeting the **NVIDIA Tesla T4 (`sm_75`)**.
+A step-by-step, benchmarked CUDA C++ repository progressing from **Naive SGEMM** to **FP16 Tensor Core GEMM** and **Fused Tiled Attention** (FlashAttention-style), built for the **NVIDIA Tesla T4 (`sm_75`)** on Kaggle and Google Colab.
 
-## Repository Layout
+## Quick Start (Kaggle / Google Colab T4)
 
-```text
-cuda-gemm-attention/
-├── AGENTS.md                  # Rules so your coding agent never writes buggy GPU code
-├── Makefile                   # One-command build shortcut for all kernels
-├── README.md                  # Main showcase page (tables, explanations, screenshots)
-├── include/
-│   └── cuda_utils.cuh         # Shared helper code (timers, error checks, cuBLAS verifier)
-├── src/
-│   ├── 01_naive_sgemm.cu      # Week 1: Slow starting version (3 loops on GPU)
-│   ├── 02_coalesced_sgemm.cu  # Week 2a: Fix memory reading order
-│   ├── 03_smem_tiled_sgemm.cu # Week 2b: Use fast on-chip scratchpad memory
-│   ├── 04_reg_blocked.cu      # Week 3a: Reuse numbers inside thread registers
-│   ├── 05_wmma_fp16.cu        # Week 3b: Use the T4's special AI Tensor Cores
-│   └── 06_tiled_attention.cu  # Week 4: Fused Transformer attention kernel
-├── scripts/
-│   └── plot_roofline.py       # Python script to draw your final performance graph
-├── results/
-│   └── benchmarks.csv         # Table of real ms, GFLOPS, and % of cuBLAS you measured
-└── assets/                    # Screenshots (.png) you embed into README.md
+```bash
+git clone https://github.com/Saksham842/cuda-gemm-attention.git
+cd cuda-gemm-attention
+
+# Build and run Week 1 (defaults to 4096 x 4096)
+make 01_naive
+./build/01_naive
+
+# Or pass a custom matrix size N (e.g., 2048)
+./build/01_naive 2048
+
+# Build all kernels
+make all
 ```
 
-## Quick Start (Tesla T4 / Linux / Colab)
+## 4-Week Roadmap (Plain-English Guide)
 
-1. **Build all kernels** (defaults to `ARCH=sm_75` for Tesla T4):
-   ```bash
-   make
-   ```
-   To target another GPU architecture (e.g., Ampere `sm_80` or Ada `sm_89`):
-   ```bash
-   make ARCH=sm_80
-   ```
-
-2. **Run and verify all kernels**:
-   ```bash
-   make run_all
-   ```
-   Or run a single kernel with custom dimensions:
-   ```bash
-   ./bin/04_reg_blocked 4096 4096 4096
-   ./bin/06_tiled_attention 16 1024
-   ```
-
-3. **Record measurements & plot the Roofline**:
-   Add your measured numbers to `results/benchmarks.csv` (`kernel,precision,shape,ms,gflops,pct_cublas,arithmetic_intensity`) and run:
-   ```bash
-   python scripts/plot_roofline.py
-   ```
-
-## Kernel Progression
-
-| Kernel | Key Optimization | Memory Traffic / Notes |
+| Week | Kernel File | What It Does & What Bottleneck It Fixes |
 | :--- | :--- | :--- |
-| `01_naive_sgemm.cu` | Baseline 2D grid (`threadIdx.x -> row`) | Uncoalesced global loads/stores |
-| `02_coalesced_sgemm.cu` | Swap `threadIdx.x -> col` | Coalesced 128B warp transactions on `B` & `C` |
-| `03_smem_tiled_sgemm.cu` | `32x32` `__shared__` tiling | 32x reduction in global memory reads |
-| `04_reg_blocked.cu` | `128x128x8` block, `8x8` thread registers | Outer-product reuse in registers + transposed `As` |
-| `05_wmma_fp16.cu` | `nvcuda::wmma` `16x16x16` Tensor Cores | FP16 inputs, FP32 accumulation on T4 (`sm_75`) |
-| `06_tiled_attention.cu` | Fused `QK^T` + online softmax + `PV` | Avoids materializing `N x N` attention matrix |
+| **Week 1** | `src/01_naive_sgemm.cu` | **Naive SGEMM (Baseline):** Each thread computes one output element `C[row, col]` by looping over `K`. `threadIdx.x` maps to `row`, so neighboring threads in a warp jump across memory by `N` floats at a time (uncoalesced DRAM reads/writes) and re-read global memory on every multiply-add. |
+| **Week 2a** | `src/02_coalesced_sgemm.cu` | **Coalesced Global Memory:** Swaps `threadIdx.x` to `col` and `threadIdx.y` to `row`. Now all 32 threads in a warp read adjacent columns of `B` and write adjacent columns of `C` in a single 128-byte memory transaction. |
+| **Week 2b** | `src/03_smem_tiled_sgemm.cu` | **Shared-Memory Tiling:** Loads `32x32` tiles of `A` and `B` into fast on-chip `__shared__` memory so each global memory load is reused 32 times across the thread block, cutting slow DRAM traffic by 32x. |
+| **Week 3a** | `src/04_reg_blocked.cu` | **2D Register Blocking:** Each thread computes an `8x8` micro-tile of `C` in registers using an outer product over shared-memory tiles, maximizing arithmetic intensity and hiding shared-memory latency. |
+| **Week 3b** | `src/05_wmma_fp16.cu` | **FP16 Tensor Cores (`wmma`):** Uses the T4's specialized `16x16x16` Tensor Core units (`nvcuda::wmma`) with FP16 inputs and FP32 accumulation to unlock up to 65 TFLOPS peak compute. |
+| **Week 4** | `src/06_tiled_attention.cu` | **Fused Tiled Attention:** Computes `softmax(Q K^T / sqrt(d)) V` in a single fused kernel using online safe-softmax (`m_i`, `l_i`), avoiding ever writing the huge `N x N` attention matrix to global memory. |
 
-## Benchmark Results
+## Week 1 Benchmark Results (NVIDIA T4, `4096 x 4096`)
 
-> Populate `results/benchmarks.csv` after running `make run_all` on your target GPU, then update this table and run `python scripts/plot_roofline.py`.
+> Run `./build/01_naive` on a T4 GPU, paste the measured numbers below, and log them to `results/benchmarks.csv`.
 
-![Tesla T4 Roofline](assets/roofline.png)
+| Step | Kernel | Size | Latency (ms) | GFLOPS | cuBLAS GFLOPS | % of cuBLAS |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Week 1 | `01_naive_sgemm` | `4096x4096` | `TBD` | `TBD` | `TBD` | `TBD` |
+
+## Roofline Plot
+
+After logging verified runs to `results/benchmarks.csv`, generate the T4 Roofline chart (`8.1 TFLOPS` FP32 peak, `320 GB/s` bandwidth, ridge point `~25.3 FLOPs/byte`):
+
+```bash
+python scripts/plot_roofline.py
+```
+
+![NVIDIA Tesla T4 Roofline](assets/roofline.png)

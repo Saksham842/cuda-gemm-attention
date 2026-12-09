@@ -1,32 +1,41 @@
-# Makefile for cuda-gemm-attention
-# Default target architecture: NVIDIA Tesla T4 (sm_75)
-ARCH ?= sm_75
-NVCC ?= nvcc
+# Makefile for cuda-gemm-attention (Target: NVIDIA Tesla T4, sm_75)
+NVCC  = nvcc
+ARCH  = -arch=sm_75
+FLAGS = -O3 -std=c++17 -Iinclude
+LIBS  = -lcublas
 
-NVCC_FLAGS := -O3 -std=c++17 -arch=$(ARCH) -Iinclude --use_fast_math -lineinfo
-LDFLAGS    := -lcublas
+BUILD_DIR = build
 
-BIN_DIR := bin
-SRC_DIR := src
+.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 06_tiled_attention run_all clean
 
-SRCS := $(wildcard $(SRC_DIR)/*.cu)
-BINS := $(patsubst $(SRC_DIR)/%.cu,$(BIN_DIR)/%,$(SRCS))
+all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 05_wmma_fp16 06_tiled_attention
 
-.PHONY: all clean run_all
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
 
-all: $(BINS)
+01_naive: src/01_naive_sgemm.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/01_naive $(LIBS)
 
-$(BIN_DIR):
-	mkdir -p $(BIN_DIR)
+02_coalesced: src/02_coalesced_sgemm.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/02_coalesced $(LIBS)
 
-$(BIN_DIR)/%: $(SRC_DIR)/%.cu include/cuda_utils.cuh | $(BIN_DIR)
-	$(NVCC) $(NVCC_FLAGS) $< -o $@ $(LDFLAGS)
+03_smem_tiled: src/03_smem_tiled_sgemm.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/03_smem_tiled $(LIBS)
+
+04_reg_blocked: src/04_reg_blocked.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/04_reg_blocked $(LIBS)
+
+05_wmma_fp16: src/05_wmma_fp16.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/05_wmma_fp16 $(LIBS)
+
+06_tiled_attention: src/06_tiled_attention.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/06_tiled_attention $(LIBS)
 
 run_all: all
-	@for bin in $(BINS); do \
+	@for bin in $(BUILD_DIR)/*; do \
 		echo "=== Running $$bin ==="; \
 		./$$bin; \
 	done
 
 clean:
-	rm -rf $(BIN_DIR)
+	rm -rf $(BUILD_DIR)

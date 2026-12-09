@@ -1,92 +1,115 @@
-// Week 1: Naive SGEMM
-// C(M x N) = A(M x K) * B(K x N) in row-major layout.
-// Intentionally maps threadIdx.x -> row so consecutive threads in a warp
-// stride across rows (uncoalesced global memory access).
+// Week 1: Naive SGEMM (Baseline)
+// Computes C = alpha * (A * B) + beta * C on row-major N x N matrices.
+//
+// Why this is slow (and what Week 2 fixes):
+//   - threadIdx.x maps to `row` and threadIdx.y maps to `col`.
+//   - Consecutive threads in a warp (varying threadIdx.x) step down rows of A and C
+//     with stride N instead of stride 1, causing uncoalesced global memory transactions.
+//   - Every element of A and B is re-read from slow global DRAM (no shared-memory reuse).
 
 #include "cuda_utils.cuh"
 
 #include <cstdlib>
 #include <vector>
 
-__global__ void naive_sgemm_kernel(int M, int N, int K,
+__global__ void naive_sgemm_kernel(int N, float alpha,
                                    const float* __restrict__ A,
                                    const float* __restrict__ B,
+                                   float beta,
                                    float* __restrict__ C) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     const int col = blockIdx.y * blockDim.y + threadIdx.y;
 
-    if (row < M && col < N) {
+    if (row < N && col < N) {
         float acc = 0.0f;
-        for (int k = 0; k < K; ++k) {
-            acc += A[row * K + k] * B[k * N + col];
+        for (int k = 0; k < N; ++k) {
+            acc += A[row * N + k] * B[k * N + col];
         }
-        C[row * N + col] = acc;
+        C[row * N + col] = alpha * acc + beta * C[row * N + col];
     }
 }
 
 int main(int argc, char** argv) {
-    int M = (argc > 1) ? std::atoi(argv[1]) : 2048;
-    int N = (argc > 2) ? std::atoi(argv[2]) : 2048;
-    int K = (argc > 3) ? std::atoi(argv[3]) : 2048;
+    const int N = (argc > 1) ? std::atoi(argv[1]) : 4096;
+    const float alpha = 1.0f;
+    const float beta = 0.0f;
 
     print_device_info();
-    std::printf("[01_naive_sgemm] M=%d, N=%d, K=%d\n", M, N, K);
+    std::printf("[01_naive_sgemm] Matrix size: %d x %d\n", N, N);
 
-    std::vector<float> h_A(static_cast<size_t>(M) * K);
-    std::vector<float> h_B(static_cast<size_t>(K) * N);
-    std::vector<float> h_C(static_cast<size_t>(M) * N, 0.0f);
-    std::vector<float> h_ref(static_cast<size_t>(M) * N, 0.0f);
+    const size_t num_elems = static_cast<size_t>(N) * N;
+    const size_t bytes = num_elems * sizeof(float);
+
+    std::vector<float> h_A(num_elems);
+    std::vector<float> h_B(num_elems);
+    std::vector<float> h_C(num_elems, 0.0f);
+    std::vector<float> h_C_ref(num_elems, 0.0f);
 
     fill_random(h_A, -1.0f, 1.0f, 101);
     fill_random(h_B, -1.0f, 1.0f, 202);
 
-    float *d_A = nullptr, *d_B = nullptr, *d_C = nullptr, *d_ref = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_A, h_A.size() * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_B, h_B.size() * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_C, h_C.size() * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_ref, h_ref.size() * sizeof(float)));
+    float *d_A = nullptr, *d_B = nullptr, *d_C = nullptr, *d_C_ref = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_A, bytes));
+    CUDA_CHECK(cudaMalloc(&d_B, bytes));
+    CUDA_CHECK(cudaMalloc(&d_C, bytes));
+    CUDA_CHECK(cudaMalloc(&d_C_ref, bytes));
 
-    CUDA_CHECK(cudaMemcpy(d_A, h_A.data(), h_A.size() * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_B, h_B.data(), h_B.size() * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemset(d_C, 0, h_C.size() * sizeof(float)));
-    CUDA_CHECK(cudaMemset(d_ref, 0, h_ref.size() * sizeof(float)));
+    // Always zero GPU output buffers after cudaMalloc so 0.0f * NaN never corrupts results.
+    CUDA_CHECK(cudaMemset(d_C, 0, bytes));
+    CUDA_CHECK(cudaMemset(d_C_ref, 0, bytes));
+
+    CUDA_CHECK(cudaMemcpy(d_A, h_A.data(), bytes, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_B, h_B.data(), bytes, cudaMemcpyHostToDevice));
 
     cublasHandle_t handle{};
     CUBLAS_CHECK(cublasCreate(&handle));
 
-    float cublas_ms = benchmark_kernel([&]() {
-        cublas_sgemm_row_major(handle, M, N, K, d_A, d_B, d_ref);
-    });
-    CUDA_CHECK(cudaMemcpy(h_ref.data(), d_ref, h_ref.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    // 1. Verify correctness against cuBLAS before benchmarking
+    cublas_sgemm_row_major(handle, N, N, N, d_A, d_B, d_C_ref, alpha, beta);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    CUDA_CHECK(cudaMemcpy(h_C_ref.data(), d_C_ref, bytes, cudaMemcpyDeviceToHost));
 
     dim3 block(32, 32);
-    dim3 grid((M + block.x - 1) / block.x, (N + block.y - 1) / block.y);
+    dim3 grid((N + block.x - 1) / block.x, (N + block.y - 1) / block.y);
 
-    naive_sgemm_kernel<<<grid, block>>>(M, N, K, d_A, d_B, d_C);
+    naive_sgemm_kernel<<<grid, block>>>(N, alpha, d_A, d_B, beta, d_C);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
-    CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, h_C.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes, cudaMemcpyDeviceToHost));
 
-    if (!verify_matrices(h_ref, h_C, 1e-2f, 1e-3f)) {
+    std::printf("Verification: ");
+    if (!verify_matrix(h_C_ref, h_C, 1e-2f)) {
+        CUBLAS_CHECK(cublasDestroy(handle));
+        CUDA_CHECK(cudaFree(d_A));
+        CUDA_CHECK(cudaFree(d_B));
+        CUDA_CHECK(cudaFree(d_C));
+        CUDA_CHECK(cudaFree(d_C_ref));
         return EXIT_FAILURE;
     }
 
-    float kernel_ms = benchmark_kernel([&]() {
-        naive_sgemm_kernel<<<grid, block>>>(M, N, K, d_A, d_B, d_C);
-    });
+    // 2. Benchmark cuBLAS (warmup + 20 timed runs)
+    float cublas_ms = benchmark_kernel([&]() {
+        cublas_sgemm_row_major(handle, N, N, N, d_A, d_B, d_C_ref, alpha, beta);
+    }, 5, 20);
 
-    double gflops = gemm_gflops(M, N, K, kernel_ms);
-    double cublas_gflops = gemm_gflops(M, N, K, cublas_ms);
-    double pct_cublas = 100.0 * gflops / cublas_gflops;
+    // 3. Benchmark naive_sgemm (warmup + 20 timed runs)
+    float naive_ms = benchmark_kernel([&]() {
+        naive_sgemm_kernel<<<grid, block>>>(N, alpha, d_A, d_B, beta, d_C);
+        CUDA_CHECK(cudaGetLastError());
+    }, 5, 20);
 
-    std::printf("cuBLAS: %.3f ms (%.1f GFLOPS)\n", cublas_ms, cublas_gflops);
-    std::printf("Kernel: %.3f ms (%.1f GFLOPS, %.2f%% of cuBLAS)\n",
-                kernel_ms, gflops, pct_cublas);
+    const double cublas_gflops = gemm_gflops(N, N, N, cublas_ms);
+    const double naive_gflops = gemm_gflops(N, N, N, naive_ms);
+    const double pct_cublas = 100.0 * naive_gflops / cublas_gflops;
+
+    std::printf("cuBLAS:      %.3f ms | %.2f GFLOPS\n", cublas_ms, cublas_gflops);
+    std::printf("naive_sgemm: %.3f ms | %.2f GFLOPS | %.2f%% of cuBLAS\n",
+                naive_ms, naive_gflops, pct_cublas);
 
     CUBLAS_CHECK(cublasDestroy(handle));
     CUDA_CHECK(cudaFree(d_A));
     CUDA_CHECK(cudaFree(d_B));
     CUDA_CHECK(cudaFree(d_C));
-    CUDA_CHECK(cudaFree(d_ref));
+    CUDA_CHECK(cudaFree(d_C_ref));
     return 0;
 }

@@ -79,12 +79,11 @@ inline void fill_random_half(std::vector<half>& buf, float lo = -1.0f, float hi 
 }
 
 // Compute row-major SGEMM reference via cuBLAS:
-// C(M x N) = A(M x K) * B(K x N)
-// cuBLAS is column-major, so C^T(N x M) = B^T(N x K) * A^T(K x M).
+// C(M x N) = alpha * A(M x K) * B(K x N) + beta * C(M x N)
+// cuBLAS is column-major, so C^T(N x M) = alpha * B^T(N x K) * A^T(K x M) + beta * C^T(N x M).
 inline void cublas_sgemm_row_major(cublasHandle_t handle, int M, int N, int K,
-                                   const float* d_A, const float* d_B, float* d_C) {
-    const float alpha = 1.0f;
-    const float beta = 0.0f;
+                                   const float* d_A, const float* d_B, float* d_C,
+                                   float alpha = 1.0f, float beta = 0.0f) {
     CUBLAS_CHECK(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
                              N, M, K,
                              &alpha,
@@ -112,12 +111,47 @@ inline float benchmark_kernel(LaunchFn&& fn, int warmup = 5, int iters = 20) {
     return total_ms / static_cast<float>(iters);
 }
 
+// NaN-safe verification against a reference buffer.
+// Checks std::isnan() explicitly before computing max_abs_diff < tol.
+inline bool verify_matrix(const std::vector<float>& ref,
+                          const std::vector<float>& got,
+                          float tol = 1e-2f) {
+    if (ref.size() != got.size()) {
+        std::fprintf(stderr, "FAIL: Size mismatch (ref=%zu, got=%zu)\n",
+                     ref.size(), got.size());
+        return false;
+    }
+
+    float max_abs_diff = 0.0f;
+    for (size_t i = 0; i < ref.size(); ++i) {
+        if (std::isnan(ref[i]) || std::isnan(got[i])) {
+            std::fprintf(stderr, "FAIL: NaN detected at index %zu (ref=%.6f, got=%.6f)\n",
+                         i, ref[i], got[i]);
+            return false;
+        }
+        float diff = std::fabs(ref[i] - got[i]);
+        if (diff > max_abs_diff) {
+            max_abs_diff = diff;
+        }
+    }
+
+    if (max_abs_diff >= tol) {
+        std::printf("FAIL (max_abs_diff=%.6f >= tol=%.6f)\n", max_abs_diff, tol);
+        return false;
+    }
+
+    std::printf("PASS (max_abs_diff=%.6f < tol=%.6f)\n", max_abs_diff, tol);
+    return true;
+}
+
+// Convenience wrapper used by later kernels with both abs and rel tolerances.
 inline bool verify_matrices(const std::vector<float>& ref,
                             const std::vector<float>& got,
                             float abs_tol = 1e-2f,
                             float rel_tol = 1e-3f) {
     if (ref.size() != got.size()) {
-        std::fprintf(stderr, "Size mismatch: ref=%zu got=%zu\n", ref.size(), got.size());
+        std::fprintf(stderr, "FAIL: Size mismatch (ref=%zu, got=%zu)\n",
+                     ref.size(), got.size());
         return false;
     }
     float max_abs_err = 0.0f;
@@ -128,8 +162,7 @@ inline bool verify_matrices(const std::vector<float>& ref,
         if (std::isnan(ref[i]) || std::isnan(got[i]) ||
             std::isinf(ref[i]) || std::isinf(got[i])) {
             if (nan_count < 5) {
-                std::fprintf(stderr,
-                             "NaN/Inf at %zu: ref=%.6f got=%.6f\n",
+                std::fprintf(stderr, "NaN/Inf at %zu: ref=%.6f got=%.6f\n",
                              i, ref[i], got[i]);
             }
             ++nan_count;
@@ -141,20 +174,18 @@ inline bool verify_matrices(const std::vector<float>& ref,
         max_rel_err = std::fmax(max_rel_err, rel_err);
         if (abs_err > abs_tol && rel_err > rel_tol) {
             if (bad_count < 5) {
-                std::fprintf(stderr,
-                             "Mismatch at %zu: ref=%.6f got=%.6f abs_err=%.6f\n",
+                std::fprintf(stderr, "Mismatch at %zu: ref=%.6f got=%.6f abs_err=%.6f\n",
                              i, ref[i], got[i], abs_err);
             }
             ++bad_count;
         }
     }
     if (nan_count > 0 || bad_count > 0) {
-        std::fprintf(stderr,
-                     "FAILED verification: %zu NaN/Inf, %zu mismatches (max_abs=%.6f, max_rel=%.6f)\n",
-                     nan_count, bad_count, max_abs_err, max_rel_err);
+        std::printf("FAIL (%zu NaN/Inf, %zu mismatches, max_abs=%.6f, max_rel=%.6f)\n",
+                    nan_count, bad_count, max_abs_err, max_rel_err);
         return false;
     }
-    std::printf("Verification PASSED (max_abs_err=%.6f, max_rel_err=%.6f)\n",
+    std::printf("PASS (max_abs_err=%.6f, max_rel_err=%.6f)\n",
                 max_abs_err, max_rel_err);
     return true;
 }
