@@ -1,6 +1,6 @@
 # cuda-gemm-attention
 
-**FP32 SGEMM progression from `61.75 GFLOPS` to `3,529.51 GFLOPS` (`57.2x` speedup, `87.58%` of FP32 cuBLAS), FP16 Tensor Core WMMA at `5,628.13 GFLOPS` (`05a`, plus double-buffered `05b`), and Fused Tiled Attention eliminating `~1,024 MB` (`1.0 GB`) of intermediate $N \times N$ DRAM traffic** — built from scratch in CUDA C++ and verified against `cuBLAS` on an **NVIDIA Tesla T4 (`sm_75`)**.
+**FP32 SGEMM progression from `61.75 GFLOPS` to `3,529.51 GFLOPS` (`57.2x` speedup, `87.58%` of FP32 cuBLAS), FP16 Tensor Core WMMA reaching `16,008.64 GFLOPS` (`76.62%` of FP16 cuBLAS, `2.84x` over basic WMMA), and Fused Tiled Attention eliminating `~1,024 MB` (`1.0 GB`) of intermediate $N \times N$ DRAM traffic** — built from scratch in CUDA C++ and verified against `cuBLAS` on an **NVIDIA Tesla T4 (`sm_75`)**.
 
 ---
 
@@ -32,7 +32,7 @@
 | Step | Kernel | Latency (ms) | GFLOPS | FP16 cuBLAS GFLOPS | % of FP16 cuBLAS |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Step 5a: Basic WMMA FP16** | [`05_wmma_fp16.cu`](src/05_wmma_fp16.cu) | `24.420` | `5628.13` | `21964.35` | `25.62%` |
-| **Step 5b: Multi-Warp Double-Buffered WMMA FP16** | [`05b_wmma_tiled.cu`](src/05b_wmma_tiled.cu) | `TBD` | `TBD` | `TBD` | `TBD` |
+| **Step 5b: Multi-Warp Double-Buffered WMMA FP16** | [`05b_wmma_tiled.cu`](src/05b_wmma_tiled.cu) | `8.590` | `16008.64` | `20893.02` | **`76.62%`** |
 
 ---
 
@@ -112,7 +112,7 @@ AI coding assistants were used for benchmark harness boilerplate, CMake/Makefile
 ## Roofline Model & Kaggle Verification Screenshots
 
 ### GEMM Optimization Journey & Roofline Model
-![CUDA Matrix Multiplication Optimization Journey on Tesla T4](assets/gemm_optimization_journey.png)
+![CUDA Matrix Multiplication Optimization Progression on Tesla T4](assets/gemm_progression.png)
 ![NVIDIA Tesla T4 Roofline](assets/roofline.png)
 
 ### Kaggle T4 Outputs (All Kernels `PASS` vs. `cuBLAS`)
