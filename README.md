@@ -32,16 +32,23 @@ make all
 | **Week 3b** | `src/05_wmma_fp16.cu` | **FP16 Tensor Cores (`wmma`):** Uses the T4's specialized `16x16x16` Tensor Core units (`nvcuda::wmma`) with FP16 inputs and FP32 accumulation to unlock up to 65 TFLOPS peak compute. |
 | **Week 4** | `src/06_tiled_attention.cu` | **Fused Tiled Attention:** Computes `softmax(Q K^T / sqrt(d)) V` in a single fused kernel using online safe-softmax (`m_i`, `l_i`), avoiding ever writing the huge `N x N` attention matrix to global memory. |
 
-## Week 1 Benchmark Results (NVIDIA T4, `4096 x 4096`)
+## Benchmark Results (NVIDIA T4, `4096 x 4096`)
 
 | Step | Kernel | Size | Latency (ms) | GFLOPS | cuBLAS GFLOPS | % of cuBLAS |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Week 1 | `01_naive_sgemm` | `4096x4096` | `2225.721` | `61.75` | `3873.09` | `1.59%` |
+| Week 2a | `02_coalesced_sgemm` | `4096x4096` | `239.580` | `573.67` | `3879.41` | `14.79%` |
+| Week 2b | `03_smem_tiled_sgemm` | `4096x4096` | `159.078` | `863.97` | `3706.93` | `23.31%` |
 
+> **Why `03_smem_tiled` topped out at ~864 GFLOPS (23.3% of cuBLAS):**
+> 1. **Shared-memory bandwidth ceiling:** Each thread computes only 1 output element, issuing 2 shared-memory loads (`As` and `Bs`) for every 2 FLOPs (1 FMA). The math pipes spend most cycles waiting on shared memory.
+> 2. **Single-block occupancy on `sm_75`:** A `32 x 32` block uses 1,024 threads—the exact per-SM thread limit on the Tesla T4. Only 1 block can reside per SM, so when it stalls at `__syncthreads()`, the SM has no other block to switch to.
+>
 > **Why ~3.87 TFLOPS instead of the 8.1 TFLOPS spec-sheet peak?**
 > The NVIDIA Tesla T4 is a passively cooled **70W TDP** card (585 MHz base clock, 1590 MHz boost clock). Under sustained dense FP32 matrix multiplication, it hits its 70W power limit and throttles the SM clock down from boost toward base, making ~3.5–4.0 TFLOPS the real-world sustained FP32 ceiling for cuBLAS on T4.
 
 ![Week 1 Baseline Benchmark on Kaggle T4](assets/01_baseline_benchmark.jpg)
+![Week 2 Coalesced & Shared-Memory Tiled Benchmark on Kaggle T4](assets/02_03_week2_benchmark.jpg)
 
 ## Roofline Plot
 

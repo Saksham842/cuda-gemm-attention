@@ -1,2 +1,4 @@
 step,kernel,size,latency_ms,gflops,cublas_gflops,pct_cublas,notes
 01,naive_sgemm,4096,2225.721,61.75,3873.09,1.59,Uncoalesced global reads (threadIdx.x mapped to row)
+02a,coalesced_sgemm,4096,239.580,573.67,3879.41,14.79,Coalesced global reads (threadIdx.x mapped to col)
+02b,smem_tiled_sgemm,4096,159.078,863.97,3706.93,23.31,32x32 shared-memory tiling
