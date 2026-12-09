@@ -19,6 +19,8 @@ make 01_naive
 make all
 ```
 
+> See [WORKFLOW.md](WORKFLOW.md) for the step-by-step **Local / Kaggle T4 / Google Colab `ncu` Profiler** setup and screenshot checklist.
+
 ## 4-Week Roadmap (Plain-English Guide)
 
 | Week | Kernel File | What It Does & What Bottleneck It Fixes |
@@ -32,11 +34,14 @@ make all
 
 ## Week 1 Benchmark Results (NVIDIA T4, `4096 x 4096`)
 
-> Run `./build/01_naive` on a T4 GPU, paste the measured numbers below, and log them to `results/benchmarks.csv`.
-
 | Step | Kernel | Size | Latency (ms) | GFLOPS | cuBLAS GFLOPS | % of cuBLAS |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Week 1 | `01_naive_sgemm` | `4096x4096` | `TBD` | `TBD` | `TBD` | `TBD` |
+| Week 1 | `01_naive_sgemm` | `4096x4096` | `2225.721` | `61.75` | `3873.09` | `1.59%` |
+
+> **Why ~3.87 TFLOPS instead of the 8.1 TFLOPS spec-sheet peak?**
+> The NVIDIA Tesla T4 is a passively cooled **70W TDP** card (585 MHz base clock, 1590 MHz boost clock). Under sustained dense FP32 matrix multiplication, it hits its 70W power limit and throttles the SM clock down from boost toward base, making ~3.5–4.0 TFLOPS the real-world sustained FP32 ceiling for cuBLAS on T4.
+
+![Week 1 Baseline Benchmark on Kaggle T4](assets/01_baseline_benchmark.jpg)
 
 ## Roofline Plot
 

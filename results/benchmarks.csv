@@ -1,1 +1,2 @@
 step,kernel,size,latency_ms,gflops,cublas_gflops,pct_cublas,notes
+01,naive_sgemm,4096,2225.721,61.75,3873.09,1.59,Uncoalesced global reads (threadIdx.x mapped to row)
