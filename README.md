@@ -56,7 +56,9 @@ Progressive CUDA C++ matrix multiplication (**`57.2x` FP32 speedup to `87.58%` o
 | `reg_blocked_sgemm_kernel` | `5.74M` | `59.07%` | `—` | `20.66 GB/s (6.46%)` | **`18.07%`** | `47.41%` (`15.17` warps/SM, 2 blocks/SM) |
 
 - **L1/TEX Saturation in `01_naive` (`99.89%`) -> Coalescing in `02_coalesced`:** Mapping `threadIdx.x` to `row` forces warp threads to stride `N` floats apart, saturating L1/TEX tag/wavefront units at `99.89%` while starving DRAM (`2.96 GB/s`, `0.92%`) and SM pipes (`6.05%`). Swapping `threadIdx.x -> col` coalesces loads/stores into 128-byte transactions, cutting cycles 14.1x (`443.83M -> 31.41M`) and lifting SM throughput to `85.52%` and DRAM throughput to `31.81 GB/s`.
-- **Occupancy vs. Register-Reuse Trade-Off (`03_smem_tiled` vs. `04_reg_blocked`):** `03_smem_tiled` hits `99.97%` achieved occupancy (1 block of 1,024 threads/SM), yet stalls at `24.55M` cycles because `Mem Pipes Busy` hits `75.30%` (2 shared-memory loads per FMA). `04_reg_blocked` drops occupancy to `47.41%` (register-limited to 2 blocks of 256 threads/SM for `8x8` accumulators), but cuts `Mem Pipes Busy` to `18.07%` and reduces elapsed cycles **4.28x** (`5.74M`).
+- **Occupancy vs. Register-Reuse Trade-Off (`03_smem_tiled` vs. `04_reg_blocked`):** `03_smem_tiled` hits `99.97%` achieved occupancy (1 block of 1,024 threads/SM), yet stalls at `24.55M` cycles because `Mem Pipes Busy` hits `75.30%` (2 shared-memory loads per FMA). `04_reg_blocked` drops occupancy to `47.41%` (register-limited to 2 blocks of 256 threads/SM for `8x8` accumulators), but cuts `Mem Pipes Busy` to `18.07%` and reduces elapsed cycles **4.28x** (`5.74M`) using `float4` vectorized global loads and transposed `As[BK][BM]` to avoid shared-memory bank conflicts.
+- **T4 70W TDP Clock Throttling (`~4.03 TFLOPS` vs. `8.1 TFLOPS` Spec Peak):** The Tesla T4 is a passively cooled 70W TDP card (585 MHz base, 1590 MHz boost). Under sustained dense FP32 math, it hits the 70W power ceiling and throttles SM clocks down toward base, making ~3.87–4.03 TFLOPS the real-world sustained FP32 cuBLAS ceiling.
+- **Tensor Core Memory-Feed Bottleneck (`05a` at `25.62%` -> `05b` at `76.62%`):** Turing Tensor Cores (`16x16x16`) accelerate math ~5x, making `05_wmma_fp16` memory-feed bound. Because Turing (`sm_75`) lacks Ampere's hardware `cp.async`, `05b_wmma_tiled` scales up to `128x128x32` block tiles (`2x4 = 8` WMMA accumulators per warp), `int4` 128-bit loads with `+8` half padding, and 2-stage software double-buffering to overlap global loads with `wmma::mma_sync`.
 
 ---
 
@@ -94,6 +96,8 @@ make test_edge
 python scripts/plot_roofline.py
 make clean
 ```
+
+> See [WORKFLOW.md](WORKFLOW.md) for copy-paste Kaggle and Google Colab (`ncu` profiler) notebook cells.
 
 ---
 
