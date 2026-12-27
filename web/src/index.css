@@ -12,16 +12,16 @@
   html {
     background-color: #0A0A0A;
     color: #F4F3EE;
-    font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
     scroll-behavior: smooth;
   }
 
   .font-display {
-    font-family: 'Syne', 'Space Grotesk', sans-serif;
+    font-family: 'Unbounded', 'Manrope', sans-serif;
   }
 
   .font-mono-tabular {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
   }
 }

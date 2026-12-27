@@ -94,7 +94,7 @@ export function ComparisonChart({
                 textAnchor="end"
                 fill="#5A5955"
                 fontSize="9.5"
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily="IBM Plex Mono, monospace"
               >
                 {val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val.toFixed(0)}
               </text>
@@ -149,7 +149,7 @@ export function ComparisonChart({
                 fill={textFill}
                 fontSize="10.5"
                 fontWeight={d.isOurs ? '700' : '500'}
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily="IBM Plex Mono, monospace"
               >
                 {d.gflops >= 1000
                   ? d.gflops.toLocaleString(undefined, { maximumFractionDigits: 0 })
@@ -162,7 +162,7 @@ export function ComparisonChart({
                 fill={d.isOurs ? '#F4F3EE' : '#7E7D77'}
                 fontSize="9.5"
                 fontWeight={d.isOurs ? '600' : '400'}
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily="IBM Plex Mono, monospace"
               >
                 {d.name}
               </text>
@@ -172,7 +172,7 @@ export function ComparisonChart({
                 textAnchor="middle"
                 fill="#5A5955"
                 fontSize="8.8"
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily="IBM Plex Mono, monospace"
               >
                 {d.ms.toFixed(d.ms >= 100 ? 1 : 2)} ms
               </text>
