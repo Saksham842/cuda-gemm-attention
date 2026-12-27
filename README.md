@@ -2,8 +2,6 @@
 
 CUDA C++ matrix multiplication and fused attention kernels built from scratch and verified on an **NVIDIA Tesla T4 (`sm_75`)**.
 
-> **Interactive Walkthrough:** [https://saksham842.github.io/cuda-gemm-attention/](https://saksham842.github.io/cuda-gemm-attention/) *(deployed from `web/` via GitHub Pages)*
-
 - **FP32 SGEMM (`4096 x 4096`):** **`3,436.34 GFLOPS`** (`40.00 ms`, **`93.04%` of same-run median FP32 cuBLAS**; `55.5x` faster than the `61.91 GFLOPS` naive baseline).
 - **FP16 Tensor Core GEMM (`4096 x 4096`):** **`14,919.97 GFLOPS`** (`9.21 ms`, **`76.66%` of FP16 Tensor Core cuBLAS**; `2.73x` faster than basic single-tile WMMA).
 - **Fused Tiled Attention (`16 x 2048 x 64`):** Eliminates the `256 MB` score buffer (`~1,024 MB` of 4-pass GDDR6 traffic); upgrading from 1-warp scalar `06` (`24.85 ms`) to register-blocked `06b` (`15.66 ms`) and Tensor Core `06c_wmma` (`7.29 ms`, `2,355.72 GFLOPS`) delivers a **`3.41x` speedup**, reaching **`84%` of unfused FP16 `cuBLAS + Softmax` (`6.13 ms`)**.
