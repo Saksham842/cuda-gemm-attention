@@ -6,9 +6,9 @@ LIBS  = -lcublas
 
 BUILD_DIR = build
 
-.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 04b_reg_blocked_padded 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention test_edge sass run_all clean
+.PHONY: all 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 04b_reg_blocked_padded 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention 06b_tiled_attention_reg_blocked 06c_tiled_attention_wmma test_edge sass run_all clean
 
-all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 04b_reg_blocked_padded 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention
+all: 01_naive 02_coalesced 03_smem_tiled 04_reg_blocked 04b_reg_blocked_padded 05_wmma_fp16 05b_wmma_tiled 06_tiled_attention 06b_tiled_attention_reg_blocked 06c_tiled_attention_wmma
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -37,9 +37,28 @@ $(BUILD_DIR):
 06_tiled_attention: src/06_tiled_attention.cu include/cuda_utils.cuh | $(BUILD_DIR)
 	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/06_tiled_attention $(LIBS)
 
-test_edge: 04_reg_blocked 05b_wmma_tiled
-	./$(BUILD_DIR)/04_reg_blocked 4090
+06b_tiled_attention_reg_blocked: src/06b_tiled_attention_reg_blocked.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/06b_tiled_attention_reg_blocked $(LIBS)
+
+06c_tiled_attention_wmma: src/06c_tiled_attention_wmma.cu include/cuda_utils.cuh | $(BUILD_DIR)
+	$(NVCC) $(FLAGS) $(ARCH) $< -o $(BUILD_DIR)/06c_tiled_attention_wmma $(LIBS)
+
+test_edge: 04b_reg_blocked_padded 05b_wmma_tiled 06_tiled_attention 06b_tiled_attention_reg_blocked 06c_tiled_attention_wmma
+	@echo "=== GEMM Non-Square, Sub-Tile & 4090 Edge Tests ==="
+	./$(BUILD_DIR)/04b_reg_blocked_padded 4090
+	./$(BUILD_DIR)/04b_reg_blocked_padded 1023 2049 513
+	./$(BUILD_DIR)/04b_reg_blocked_padded 256 4096 128
+	./$(BUILD_DIR)/04b_reg_blocked_padded 17 31 19
 	./$(BUILD_DIR)/05b_wmma_tiled 4090
+	./$(BUILD_DIR)/05b_wmma_tiled 1023 2049 513
+	./$(BUILD_DIR)/05b_wmma_tiled 256 4096 128
+	./$(BUILD_DIR)/05b_wmma_tiled 17 31 19
+	@echo "=== Attention Non-Tile-Aligned Tests ==="
+	./$(BUILD_DIR)/06_tiled_attention 2047 --heads 4
+	./$(BUILD_DIR)/06_tiled_attention 96 --heads 4
+	./$(BUILD_DIR)/06_tiled_attention 128 --heads 4
+	./$(BUILD_DIR)/06b_tiled_attention_reg_blocked 2047 --heads 4
+	./$(BUILD_DIR)/06c_tiled_attention_wmma 2047 --heads 4
 
 sass: 05_wmma_fp16 05b_wmma_tiled
 	@echo "=== 05_wmma_fp16 SASS (LDSM / HMMA) ==="

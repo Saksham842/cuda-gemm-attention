@@ -44,7 +44,7 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 | **5** | [`06_tiled_attention.cu`](src/06_tiled_attention.cu) | FP32 | `24.81 ms` | `692.47` | `38.39%` (**`256 MB` buffer / `~1,024 MB` traffic saved**) | `2.086e-07` |
 
 - **Why It Is ~2.6x Slower Here:** `06_tiled_attention` uses a simple 1-warp (`32`-thread) scalar loop + per-element `expf()`, whereas `cuBLAS` uses tuned register-blocked GEMMs. At `N = 2048`, `~1,024 MB` of GDDR6 traffic takes only `~3.2 ms` at `320 GB/s`, so compute throughput dominates.
-- **Scope & Expectation:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal (no attention mask). We expect fused attention to beat unfused `cuBLAS` on wall-clock speed when paired with Tensor Cores or at longer sequences ($N \ge 8192$), though we have not yet benchmarked those configurations.
+- **Scope & Scaling Status:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal (no attention mask). At `heads = 16, N = 8192` in FP32, a single `[16, 8192, 8192]` score buffer is **`4.0 GiB`** (and 4 passes = `16.0 GiB` of DRAM traffic), which quickly hits T4's `14.6–16 GiB` VRAM ceiling in multi-buffer pipelines. Measured scaling (`heads = 4, N ∈ {1024, 2048, 4096, 8192}`) and isolated attention upgrades (`06b_tiled_attention_reg_blocked`, `06c_tiled_attention_wmma`) are staged in `run_benchmarks.sh` for Kaggle/Colab T4 (`results/attention_scaling.csv`, `results/attention_progression.csv` — `TBD`).
 
 ---
 
@@ -93,17 +93,31 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 git clone https://github.com/Saksham842/cuda-gemm-attention.git
 cd cuda-gemm-attention
 
-make all                          # Build all 8 kernels for Tesla T4 (-arch=sm_75)
+make all                          # Build all 10 kernels for Tesla T4 (-arch=sm_75)
 ./build/01_naive 512 --corrupt    # Negative test: confirms FAIL detection
 ./build/04b_reg_blocked_padded 4096
 ./build/05b_wmma_tiled 4096
 ./build/06_tiled_attention 2048
-make test_edge                    # Non-multiple-of-32 check (4090 x 4090)
+./build/06b_tiled_attention_reg_blocked 2048
+./build/06c_tiled_attention_wmma 2048
+make test_edge                    # Non-square, sub-tile & unaligned edge checks
 make sass                         # Inspect LDSM / HMMA SASS instructions
+bash run_benchmarks.sh            # Full Kaggle/Colab T4 verification & scaling suite
 python scripts/plot_roofline.py   # Regenerate charts locally
 ```
 
 > See [WORKFLOW.md](WORKFLOW.md) for copy-paste Kaggle and Google Colab (`ncu` / `cuobjdump`) notebook cells.
+
+---
+
+## Interactive 4-Step Story Page (`web/`)
+
+A static Vite + React + TypeScript + Tailwind CSS walkthrough (`GSAP` + `Framer Motion`) that presents the 4 optimization steps, `ncu` telemetry, morphing SVG charts, and CUDA code diffs—with every number synced directly from `results/*.csv`:
+
+```bash
+python scripts/sync_story_data.py # Sync results/*.csv -> web/src/data/storyData.ts
+cd web && npm install && npm run build && npm run preview
+```
 
 ---
 

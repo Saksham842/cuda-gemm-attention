@@ -1,14 +1,5 @@
 // Step 5b: Multi-Warp Double-Buffered FP16 Tensor Core GEMM (nvcuda::wmma)
-// Computes C = A * B (FP16 inputs A, B -> FP32 output C) on row-major N x N matrices.
-//
-// Upgrades over 05_wmma_fp16 (Step 5a):
-//   1. Larger block tile: BM=128, BN=128, BK=32 with 8 warps (256 threads, 4x2 warp grid).
-//      Each warp computes a 32x64 sub-tile (2x4 = 8 WMMA 16x16x16 accumulators) for high
-//      fragment reuse across registers.
-//   2. 128-bit int4 vectorized global loads (with scalar fallback for non-multiples of 8)
-//      and +8 half padding (As[2][BM][BK+8], Bs[2][BK][BN+8]) to avoid bank conflicts.
-//   3. Software double-buffering (2 shared-memory stages) overlapping global prefetch of
-//      tile t+1 with Tensor Core wmma::mma_sync math on tile t.
+// Computes C(M x N) = A(M x K) * B(K x N) (FP16 inputs -> FP32 output) in row-major layout.
 
 #include "cuda_utils.cuh"
 
@@ -27,59 +18,59 @@ constexpr int BM = 128;
 constexpr int BN = 128;
 constexpr int BK = 32;
 
-constexpr int WARP_M_TILES = 2; // 2 * 16 = 32 rows per warp
-constexpr int WARP_N_TILES = 4; // 4 * 16 = 64 cols per warp
+constexpr int WARP_M_TILES = 2;
+constexpr int WARP_N_TILES = 4;
 
-constexpr int AS_STRIDE = BK + 8; // 40 halfs (multiple of 8 for 16B alignment)
-constexpr int BS_STRIDE = BN + 8; // 136 halfs (multiple of 8 for 16B alignment)
+constexpr int AS_STRIDE = BK + 8;
+constexpr int BS_STRIDE = BN + 8;
 
-__device__ __forceinline__ int4 load_tile_a_vec(int N, int block_row, int k_base,
-                                                int r, int c, bool vec8_ok,
+__device__ __forceinline__ int4 load_tile_a_vec(int M, int K, int block_row, int k_base,
+                                                int r, int c, bool vec8_a_ok,
                                                 const half* __restrict__ A) {
     const int g_r = block_row + r;
     const int g_c = k_base + c;
-    if (vec8_ok && g_r < N && g_c + 7 < N) {
-        return *reinterpret_cast<const int4*>(&A[static_cast<size_t>(g_r) * N + g_c]);
+    if (vec8_a_ok && g_r < M && g_c + 7 < K) {
+        return *reinterpret_cast<const int4*>(&A[static_cast<size_t>(g_r) * K + g_c]);
     }
     int4 out{};
     half* h_ptr = reinterpret_cast<half*>(&out);
     #pragma unroll
     for (int i = 0; i < 8; ++i) {
-        h_ptr[i] = (g_r < N && (g_c + i) < N)
-                       ? A[static_cast<size_t>(g_r) * N + g_c + i]
+        h_ptr[i] = (g_r < M && (g_c + i) < K)
+                       ? A[static_cast<size_t>(g_r) * K + g_c + i]
                        : __float2half(0.0f);
     }
     return out;
 }
 
-__device__ __forceinline__ int4 load_tile_b_vec(int N, int k_base, int block_col,
-                                                int r, int c, bool vec8_ok,
+__device__ __forceinline__ int4 load_tile_b_vec(int N, int K, int k_base, int block_col,
+                                                int r, int c, bool vec8_b_ok,
                                                 const half* __restrict__ B) {
     const int g_r = k_base + r;
     const int g_c = block_col + c;
-    if (vec8_ok && g_r < N && g_c + 7 < N) {
+    if (vec8_b_ok && g_r < K && g_c + 7 < N) {
         return *reinterpret_cast<const int4*>(&B[static_cast<size_t>(g_r) * N + g_c]);
     }
     int4 out{};
     half* h_ptr = reinterpret_cast<half*>(&out);
     #pragma unroll
     for (int i = 0; i < 8; ++i) {
-        h_ptr[i] = (g_r < N && (g_c + i) < N)
+        h_ptr[i] = (g_r < K && (g_c + i) < N)
                        ? B[static_cast<size_t>(g_r) * N + g_c + i]
                        : __float2half(0.0f);
     }
     return out;
 }
 
-__global__ void wmma_tiled_fp16_kernel(int N,
+__global__ void wmma_tiled_fp16_kernel(int M, int N, int K,
                                        const half* __restrict__ A,
                                        const half* __restrict__ B,
                                        float* __restrict__ C) {
-    const int tid = threadIdx.x; // 0..255 (8 warps)
+    const int tid = threadIdx.x;
     const int warp_id = tid >> 5;
     const int lane_id = tid & 31;
-    const int warp_m = warp_id >> 1; // 0..3
-    const int warp_n = warp_id & 1;  // 0..1
+    const int warp_m = warp_id >> 1;
+    const int warp_n = warp_id & 1;
 
     const int block_row = blockIdx.y * BM;
     const int block_col = blockIdx.x * BN;
@@ -102,10 +93,10 @@ __global__ void wmma_tiled_fp16_kernel(int N,
         }
     }
 
-    const bool vec8_ok = ((N & 7) == 0);
-    const int num_tiles = (N + BK - 1) / BK;
+    const bool vec8_a_ok = ((K & 7) == 0);
+    const bool vec8_b_ok = ((N & 7) == 0);
+    const int num_tiles = (K + BK - 1) / BK;
 
-    // Each thread loads 2 int4s (16 halfs) for A and 2 int4s (16 halfs) for B
     const int a_idx0 = tid;
     const int a_idx1 = tid + 256;
     const int a_r0 = a_idx0 >> 2, a_c0 = (a_idx0 & 3) << 3;
@@ -116,17 +107,16 @@ __global__ void wmma_tiled_fp16_kernel(int N,
     const int b_r0 = b_idx0 >> 4, b_c0 = (b_idx0 & 15) << 3;
     const int b_r1 = b_idx1 >> 4, b_c1 = (b_idx1 & 15) << 3;
 
-    // Prologue: load tile 0 into stage 0
     if (num_tiles > 0) {
         *reinterpret_cast<int4*>(&shared.smem.As[0][a_r0][a_c0]) =
-            load_tile_a_vec(N, block_row, 0, a_r0, a_c0, vec8_ok, A);
+            load_tile_a_vec(M, K, block_row, 0, a_r0, a_c0, vec8_a_ok, A);
         *reinterpret_cast<int4*>(&shared.smem.As[0][a_r1][a_c1]) =
-            load_tile_a_vec(N, block_row, 0, a_r1, a_c1, vec8_ok, A);
+            load_tile_a_vec(M, K, block_row, 0, a_r1, a_c1, vec8_a_ok, A);
 
         *reinterpret_cast<int4*>(&shared.smem.Bs[0][b_r0][b_c0]) =
-            load_tile_b_vec(N, 0, block_col, b_r0, b_c0, vec8_ok, B);
+            load_tile_b_vec(N, K, 0, block_col, b_r0, b_c0, vec8_b_ok, B);
         *reinterpret_cast<int4*>(&shared.smem.Bs[0][b_r1][b_c1]) =
-            load_tile_b_vec(N, 0, block_col, b_r1, b_c1, vec8_ok, B);
+            load_tile_b_vec(N, K, 0, block_col, b_r1, b_c1, vec8_b_ok, B);
         __syncthreads();
     }
 
@@ -137,13 +127,12 @@ __global__ void wmma_tiled_fp16_kernel(int N,
         int4 reg_a0{}, reg_a1{}, reg_b0{}, reg_b1{};
         if (t + 1 < num_tiles) {
             const int k_next = (t + 1) * BK;
-            reg_a0 = load_tile_a_vec(N, block_row, k_next, a_r0, a_c0, vec8_ok, A);
-            reg_a1 = load_tile_a_vec(N, block_row, k_next, a_r1, a_c1, vec8_ok, A);
-            reg_b0 = load_tile_b_vec(N, k_next, block_col, b_r0, b_c0, vec8_ok, B);
-            reg_b1 = load_tile_b_vec(N, k_next, block_col, b_r1, b_c1, vec8_ok, B);
+            reg_a0 = load_tile_a_vec(M, K, block_row, k_next, a_r0, a_c0, vec8_a_ok, A);
+            reg_a1 = load_tile_a_vec(M, K, block_row, k_next, a_r1, a_c1, vec8_a_ok, A);
+            reg_b0 = load_tile_b_vec(N, K, k_next, block_col, b_r0, b_c0, vec8_b_ok, B);
+            reg_b1 = load_tile_b_vec(N, K, k_next, block_col, b_r1, b_c1, vec8_b_ok, B);
         }
 
-        // Compute BK / WMMA_K = 2 K-steps from current shared-memory stage
         #pragma unroll
         for (int kk = 0; kk < BK; kk += WMMA_K) {
             wmma::fragment<wmma::matrix_a, WMMA_M, WMMA_N, WMMA_K, half, wmma::row_major>
@@ -186,7 +175,6 @@ __global__ void wmma_tiled_fp16_kernel(int N,
 
     __syncthreads();
 
-    // Write back each warp's 2x4 WMMA fragments via per-warp shared staging
     const int warp_base_row = block_row + warp_m * 32;
     const int warp_base_col = block_col + warp_n * 64;
 
@@ -207,7 +195,7 @@ __global__ void wmma_tiled_fp16_kernel(int N,
                 const int c = idx & 15;
                 const int g_r = tile_row + r;
                 const int g_c = tile_col + c;
-                if (g_r < N && g_c < N) {
+                if (g_r < M && g_c < N) {
                     C[static_cast<size_t>(g_r) * N + g_c] = shared.Cs[warp_id][r][c];
                 }
             }
@@ -216,16 +204,16 @@ __global__ void wmma_tiled_fp16_kernel(int N,
     }
 }
 
-static void cublas_fp16_gemm_row_major(cublasHandle_t handle, int N,
+static void cublas_fp16_gemm_row_major(cublasHandle_t handle, int M, int N, int K,
                                        const half* d_A, const half* d_B, float* d_C) {
     const float alpha = 1.0f;
     const float beta = 0.0f;
     CUBLAS_CHECK(cublasGemmEx(handle,
                               CUBLAS_OP_N, CUBLAS_OP_N,
-                              N, N, N,
+                              N, M, K,
                               &alpha,
                               d_B, CUDA_R_16F, N,
-                              d_A, CUDA_R_16F, N,
+                              d_A, CUDA_R_16F, K,
                               &beta,
                               d_C, CUDA_R_32F, N,
                               CUDA_R_32F,
@@ -233,55 +221,55 @@ static void cublas_fp16_gemm_row_major(cublasHandle_t handle, int N,
 }
 
 int main(int argc, char** argv) {
-    const int N = (argc > 1) ? std::atoi(argv[1]) : 4096;
+    int M = 4096, N = 4096, K = 4096;
+    if (!parse_gemm_args(argc, argv, M, N, K)) {
+        return EXIT_FAILURE;
+    }
 
     print_device_info();
-    std::printf("[05b_wmma_tiled] Matrix size: %d x %d\n", N, N);
+    std::printf("[05b_wmma_tiled] M=%d, N=%d, K=%d\n", M, N, K);
 
-    const size_t num_elems = static_cast<size_t>(N) * N;
-    const size_t bytes_half = num_elems * sizeof(half);
-    const size_t bytes_float = num_elems * sizeof(float);
+    const size_t elems_A = static_cast<size_t>(M) * K;
+    const size_t elems_B = static_cast<size_t>(K) * N;
+    const size_t elems_C = static_cast<size_t>(M) * N;
 
-    std::vector<half> h_A(num_elems);
-    std::vector<half> h_B(num_elems);
-    std::vector<float> h_C(num_elems, 0.0f);
-    std::vector<float> h_C_ref(num_elems, 0.0f);
+    std::vector<half> h_A(elems_A), h_B(elems_B);
+    std::vector<float> h_C(elems_C, 0.0f), h_C_ref(elems_C, 0.0f);
 
     fill_random_half(h_A, -1.0f, 1.0f, 42);
     fill_random_half(h_B, -1.0f, 1.0f, 43);
 
     half *d_A = nullptr, *d_B = nullptr;
     float *d_C = nullptr, *d_C_ref = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_A, bytes_half));
-    CUDA_CHECK(cudaMalloc(&d_B, bytes_half));
-    CUDA_CHECK(cudaMalloc(&d_C, bytes_float));
-    CUDA_CHECK(cudaMalloc(&d_C_ref, bytes_float));
+    CUDA_CHECK(cudaMalloc(&d_A, elems_A * sizeof(half)));
+    CUDA_CHECK(cudaMalloc(&d_B, elems_B * sizeof(half)));
+    CUDA_CHECK(cudaMalloc(&d_C, elems_C * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_C_ref, elems_C * sizeof(float)));
 
-    CUDA_CHECK(cudaMemset(d_C, 0, bytes_float));
-    CUDA_CHECK(cudaMemset(d_C_ref, 0, bytes_float));
+    CUDA_CHECK(cudaMemset(d_C, 0, elems_C * sizeof(float)));
+    CUDA_CHECK(cudaMemset(d_C_ref, 0, elems_C * sizeof(float)));
 
-    CUDA_CHECK(cudaMemcpy(d_A, h_A.data(), bytes_half, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_B, h_B.data(), bytes_half, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_A, h_A.data(), elems_A * sizeof(half), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_B, h_B.data(), elems_B * sizeof(half), cudaMemcpyHostToDevice));
 
     cublasHandle_t handle{};
     CUBLAS_CHECK(cublasCreate(&handle));
     CUBLAS_CHECK(cublasSetMathMode(handle, CUBLAS_TENSOR_OP_MATH));
 
-    // 1. Verify correctness against cublasGemmEx (Tensor Core)
-    cublas_fp16_gemm_row_major(handle, N, d_A, d_B, d_C_ref);
+    cublas_fp16_gemm_row_major(handle, M, N, K, d_A, d_B, d_C_ref);
     CUDA_CHECK(cudaDeviceSynchronize());
-    CUDA_CHECK(cudaMemcpy(h_C_ref.data(), d_C_ref, bytes_float, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_C_ref.data(), d_C_ref, elems_C * sizeof(float), cudaMemcpyDeviceToHost));
 
     dim3 block(256);
-    dim3 grid((N + BN - 1) / BN, (N + BM - 1) / BM);
+    dim3 grid((N + BN - 1) / BN, (M + BM - 1) / BM);
 
-    wmma_tiled_fp16_kernel<<<grid, block>>>(N, d_A, d_B, d_C);
+    wmma_tiled_fp16_kernel<<<grid, block>>>(M, N, K, d_A, d_B, d_C);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
-    CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, bytes_float, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, elems_C * sizeof(float), cudaMemcpyDeviceToHost));
 
-    if (!verify_matrix(h_C_ref, h_C, 5e-2f, "cublasGemmEx",
-                       [&](size_t idx) { return cpu_fp64_gemm_half_elem(h_A, h_B, N, idx); })) {
+    if (!verify_matrix_tol(h_C_ref, h_C, 1e-2f, 1e-2f, "cublasGemmEx",
+                           [&](size_t idx) { return cpu_fp64_gemm_half_elem_mnk(h_A, h_B, N, K, idx); })) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_A));
         CUDA_CHECK(cudaFree(d_B));
@@ -290,19 +278,18 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 2. Benchmark cublasGemmEx & wmma_tiled (5 warmup + 20 timed runs, median & peak)
     BenchmarkStats ref_stats = benchmark_kernel_stats([&]() {
-        cublas_fp16_gemm_row_major(handle, N, d_A, d_B, d_C_ref);
+        cublas_fp16_gemm_row_major(handle, M, N, K, d_A, d_B, d_C_ref);
     }, 5, 20);
 
     BenchmarkStats kern_stats = benchmark_kernel_stats([&]() {
-        wmma_tiled_fp16_kernel<<<grid, block>>>(N, d_A, d_B, d_C);
+        wmma_tiled_fp16_kernel<<<grid, block>>>(M, N, K, d_A, d_B, d_C);
         CUDA_CHECK(cudaGetLastError());
     }, 5, 20);
 
-    const double ref_med_gflops = gemm_gflops(N, N, N, ref_stats.median_ms);
-    const double ref_peak_gflops = gemm_gflops(N, N, N, ref_stats.min_ms);
-    const double kern_med_gflops = gemm_gflops(N, N, N, kern_stats.median_ms);
+    const double ref_med_gflops = gemm_gflops(M, N, K, ref_stats.median_ms);
+    const double ref_peak_gflops = gemm_gflops(M, N, K, ref_stats.min_ms);
+    const double kern_med_gflops = gemm_gflops(M, N, K, kern_stats.median_ms);
     const double pct_cublas = 100.0 * kern_med_gflops / ref_med_gflops;
 
     std::printf("cublasGemmEx (median):  %.3f ms | %.2f GFLOPS (peak: %.2f GFLOPS)\n",

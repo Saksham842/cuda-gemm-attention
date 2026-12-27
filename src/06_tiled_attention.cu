@@ -1,28 +1,20 @@
 // Step 6: Fused Tiled Attention (FlashAttention-style Forward Kernel)
 // Computes O = softmax(Q * K^T / sqrt(d)) * V for (batch_heads, N, d).
-//
-// Compares two implementations on the exact same inputs:
-//   1. Unfused 3-step baseline:
-//        (a) S = (Q * K^T) / sqrt(d) via cublasSgemmStridedBatched -> writes [BH, N, N] to VRAM
-//        (b) P = softmax(S) via row-wise softmax kernel           -> reads & writes [BH, N, N] in VRAM
-//        (c) O_ref = P * V via cublasSgemmStridedBatched          -> reads [BH, N, N] from VRAM
-//   2. Fused Tiled Attention (fused_tiled_attention):
-//        Loads Br=32 x d=64 tiles of Q and Bc=32 x d=64 tiles of K, V into __shared__ memory,
-//        computes online safe-softmax (running max m_i, running sum l_i in registers), and
-//        accumulates O directly without ever writing the N x N matrix to global VRAM.
+// Scope: Forward pass only, fixed HEAD_DIM=64, Br=32, Bc=32, non-causal (no mask).
+// CLI: ./build/06_tiled_attention [N] [--heads H] [--dim D] [--corrupt]
 
 #include "cuda_utils.cuh"
 
 #include <cfloat>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 constexpr int BR = 32;
 constexpr int BC = 32;
 constexpr int HEAD_DIM = 64;
 
-// Row-wise softmax kernel for the unfused baseline: operates in-place on S[BH, N, N].
 __global__ void row_softmax_kernel(int N, float* __restrict__ S) {
     const int bh = blockIdx.y;
     const int row = blockIdx.x;
@@ -33,7 +25,6 @@ __global__ void row_softmax_kernel(int N, float* __restrict__ S) {
     float* row_ptr = S + (static_cast<size_t>(bh) * N + row) * N;
     __shared__ float smem[256];
 
-    // 1. Find row max
     float local_max = -FLT_MAX;
     for (int col = tid; col < N; col += blockDim.x) {
         local_max = fmaxf(local_max, row_ptr[col]);
@@ -49,7 +40,6 @@ __global__ void row_softmax_kernel(int N, float* __restrict__ S) {
     }
     const float row_max = smem[0];
 
-    // 2. Compute exp(x - row_max) and row sum
     float local_sum = 0.0f;
     for (int col = tid; col < N; col += blockDim.x) {
         float val = expf(row_ptr[col] - row_max);
@@ -67,21 +57,20 @@ __global__ void row_softmax_kernel(int N, float* __restrict__ S) {
     }
     const float inv_sum = 1.0f / smem[0];
 
-    // 3. Normalize
     for (int col = tid; col < N; col += blockDim.x) {
         row_ptr[col] *= inv_sum;
     }
 }
 
-// Fused FlashAttention-style forward kernel (Br=32, Bc=32, d=64)
 __global__ void fused_tiled_attention(int N, float scale,
                                       const float* __restrict__ Q,
                                       const float* __restrict__ K,
                                       const float* __restrict__ V,
-                                      float* __restrict__ O) {
+                                      float* __restrict__ O,
+                                      bool corrupt) {
     const int bh = blockIdx.y;
     const int q_tile = blockIdx.x;
-    const int tx = threadIdx.x; // 0..BR-1 (1 thread per query row)
+    const int tx = threadIdx.x;
 
     const int q_row = q_tile * BR + tx;
     const size_t bh_offset = static_cast<size_t>(bh) * N * HEAD_DIM;
@@ -169,7 +158,11 @@ __global__ void fused_tiled_attention(int N, float scale,
         const float inv_l = 1.0f / l_i;
         #pragma unroll
         for (int d = 0; d < HEAD_DIM; ++d) {
-            O[bh_offset + static_cast<size_t>(q_row) * HEAD_DIM + d] = o_reg[d] * inv_l;
+            float val = o_reg[d] * inv_l;
+            if (corrupt && bh == 0 && q_row == 0 && d == 0) {
+                val += 0.05f;
+            }
+            O[bh_offset + static_cast<size_t>(q_row) * HEAD_DIM + d] = val;
         }
     }
 }
@@ -182,7 +175,6 @@ static void run_unfused_attention(cublasHandle_t handle, int batch_heads, int N,
     const float zero = 0.0f;
     const float one = 1.0f;
 
-    // 1. S = (Q * K^T) * scale  (row-major via S^T = scale * K * Q^T)
     CUBLAS_CHECK(cublasSgemmStridedBatched(
         handle, CUBLAS_OP_T, CUBLAS_OP_N,
         N, N, HEAD_DIM,
@@ -193,13 +185,11 @@ static void run_unfused_attention(cublasHandle_t handle, int batch_heads, int N,
         d_S, N, stride_s,
         batch_heads));
 
-    // 2. P = softmax(S) in-place
     dim3 sm_grid(N, batch_heads);
     dim3 sm_block(256);
     row_softmax_kernel<<<sm_grid, sm_block>>>(N, d_S);
     CUDA_CHECK(cudaGetLastError());
 
-    // 3. O_ref = P * V  (row-major via O_ref^T = V^T * P^T)
     CUBLAS_CHECK(cublasSgemmStridedBatched(
         handle, CUBLAS_OP_N, CUBLAS_OP_N,
         HEAD_DIM, N, N,
@@ -212,17 +202,60 @@ static void run_unfused_attention(cublasHandle_t handle, int batch_heads, int N,
 }
 
 int main(int argc, char** argv) {
-    const int N = (argc > 1) ? std::atoi(argv[1]) : 2048;
-    const int batch_heads = 16;
+    int N = 2048;
+    int batch_heads = 16;
+    int dim = HEAD_DIM;
+    bool corrupt = false;
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--corrupt") == 0) {
+            corrupt = true;
+        } else if (std::strcmp(argv[i], "--heads") == 0 && i + 1 < argc) {
+            batch_heads = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--dim") == 0 && i + 1 < argc) {
+            dim = std::atoi(argv[++i]);
+        } else {
+            char* endptr = nullptr;
+            long val = std::strtol(argv[i], &endptr, 10);
+            if (*argv[i] == '\0' || *endptr != '\0') {
+                std::fprintf(stderr, "Error: Invalid argument '%s'. Usage: %s [N] [--heads H] [--dim D] [--corrupt]\n",
+                             argv[i], argv[0]);
+                return EXIT_FAILURE;
+            }
+            N = static_cast<int>(val);
+        }
+    }
+
+    if (N <= 0 || batch_heads <= 0) {
+        std::fprintf(stderr, "Error: seq_len N (%d) and batch_heads (%d) must be positive.\n",
+                     N, batch_heads);
+        return EXIT_FAILURE;
+    }
+    if (dim != HEAD_DIM) {
+        std::fprintf(stderr, "Error: Unsupported head_dim=%d (06_tiled_attention only supports fixed D=%d).\n",
+                     dim, HEAD_DIM);
+        return EXIT_FAILURE;
+    }
+
     const float scale = 1.0f / std::sqrt(static_cast<float>(HEAD_DIM));
 
     print_device_info();
-    std::printf("[06_tiled_attention] batch_heads=%d, seq_len=%d, head_dim=%d\n",
-                batch_heads, N, HEAD_DIM);
+    std::printf("[06_tiled_attention] batch_heads=%d, seq_len=%d, head_dim=%d%s\n",
+                batch_heads, N, HEAD_DIM, corrupt ? " (--corrupt ENABLED)" : "");
 
     const size_t qkv_elems = static_cast<size_t>(batch_heads) * N * HEAD_DIM;
     const size_t qkv_bytes = qkv_elems * sizeof(float);
     const size_t s_bytes = static_cast<size_t>(batch_heads) * N * N * sizeof(float);
+
+    size_t free_vram = 0, total_vram = 0;
+    CUDA_CHECK(cudaMemGetInfo(&free_vram, &total_vram));
+    const double s_mb = static_cast<double>(s_bytes) / (1024.0 * 1024.0);
+    if (s_bytes + 4 * qkv_bytes > free_vram) {
+        std::fprintf(stderr,
+                     "Error: Unfused score buffer requires %.1f MB (%.2f GiB), exceeding free VRAM %.1f MB.\n",
+                     s_mb, s_mb / 1024.0, static_cast<double>(free_vram) / (1024.0 * 1024.0));
+        return EXIT_FAILURE;
+    }
 
     std::vector<float> h_Q(qkv_elems), h_K(qkv_elems), h_V(qkv_elems);
     std::vector<float> h_O(qkv_elems, 0.0f), h_O_ref(qkv_elems, 0.0f);
@@ -251,16 +284,14 @@ int main(int argc, char** argv) {
     cublasHandle_t handle{};
     CUBLAS_CHECK(cublasCreate(&handle));
 
-    // 1. Run unfused baseline and copy O_ref
     run_unfused_attention(handle, batch_heads, N, scale, d_Q, d_K, d_V, d_S, d_O_ref);
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(h_O_ref.data(), d_O_ref, qkv_bytes, cudaMemcpyDeviceToHost));
 
-    // 2. Run fused_tiled_attention and verify against O_ref
     dim3 block(BR);
     dim3 grid((N + BR - 1) / BR, batch_heads);
 
-    fused_tiled_attention<<<grid, block>>>(N, scale, d_Q, d_K, d_V, d_O);
+    fused_tiled_attention<<<grid, block>>>(N, scale, d_Q, d_K, d_V, d_O, corrupt);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaMemcpy(h_O.data(), d_O, qkv_bytes, cudaMemcpyDeviceToHost));
@@ -295,7 +326,8 @@ int main(int argc, char** argv) {
         return out;
     };
 
-    if (!verify_matrix(h_O_ref, h_O, 1e-2f, "unfused batched cuBLAS + Softmax", cpu_fp64_attn_elem)) {
+    if (!verify_matrix_tol(h_O_ref, h_O, 1e-4f, 1e-3f,
+                           "unfused batched cuBLAS + Softmax", cpu_fp64_attn_elem)) {
         CUBLAS_CHECK(cublasDestroy(handle));
         CUDA_CHECK(cudaFree(d_Q));
         CUDA_CHECK(cudaFree(d_K));
@@ -306,13 +338,12 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 3. Benchmark both (5 warmup + 20 timed runs, median & peak)
     BenchmarkStats ref_stats = benchmark_kernel_stats([&]() {
         run_unfused_attention(handle, batch_heads, N, scale, d_Q, d_K, d_V, d_S, d_O_ref);
     }, 5, 20);
 
     BenchmarkStats kern_stats = benchmark_kernel_stats([&]() {
-        fused_tiled_attention<<<grid, block>>>(N, scale, d_Q, d_K, d_V, d_O);
+        fused_tiled_attention<<<grid, block>>>(N, scale, d_Q, d_K, d_V, d_O, corrupt);
         CUDA_CHECK(cudaGetLastError());
     }, 5, 20);
 
@@ -321,13 +352,12 @@ int main(int argc, char** argv) {
     const double unfused_peak_gflops = flops / (static_cast<double>(ref_stats.min_ms) * 1e6);
     const double fused_med_gflops = flops / (static_cast<double>(kern_stats.median_ms) * 1e6);
     const double speedup = static_cast<double>(ref_stats.median_ms) / static_cast<double>(kern_stats.median_ms);
-    const double saved_mb = static_cast<double>(s_bytes) / (1024.0 * 1024.0);
 
     std::printf("Unfused cuBLAS + Softmax (median): %.3f ms | %.2f GFLOPS (peak: %.2f GFLOPS)\n",
                 ref_stats.median_ms, unfused_med_gflops, unfused_peak_gflops);
     std::printf("Fused Tiled Attention (median):    %.3f ms | %.2f GFLOPS | %.2fx speedup\n",
                 kern_stats.median_ms, fused_med_gflops, speedup);
-    std::printf("VRAM saved (N x N matrix):         %.1f MB\n", saved_mb);
+    std::printf("VRAM saved (N x N matrix):         %.1f MB\n", s_mb);
 
     CUBLAS_CHECK(cublasDestroy(handle));
     CUDA_CHECK(cudaFree(d_Q));
