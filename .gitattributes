@@ -1,0 +1,3 @@
+web/** linguist-vendored
+scripts/** linguist-vendored
+*.sh linguist-vendored
