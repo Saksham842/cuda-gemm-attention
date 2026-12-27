@@ -1,1 +1,4 @@
 step,kernel,precision,batch_heads,seq_len,head_dim,median_ms,tflops,pct_unfused,vram_saved_mb,max_abs_diff
+06,06_tiled_attention,FP32 (1-warp scalar),16,2048,64,24.85,0.69147,33.32,256.0,verified
+06b,06b_tiled_attention_reg_blocked,FP32 (reg-blocked),16,2048,64,15.66,1.09691,53.45,256.0,verified
+06c,06c_tiled_attention_wmma,FP16 Tensor Core,16,2048,64,7.29,2.35572,84.09,256.0,verified

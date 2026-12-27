@@ -237,39 +237,6 @@ __global__ void fused_tiled_attention_wmma(int N, float scale,
     }
 }
 
-static void run_unfused_attention_fp16(cublasHandle_t handle, int batch_heads, int N,
-                                       float scale, const half* d_Q, const half* d_K,
-                                       const half* d_V, float* d_S, half* d_P,
-                                       float* d_O_ref) {
-    const long long int stride_qkv = static_cast<long long int>(N) * HEAD_DIM;
-    const long long int stride_s = static_cast<long long int>(N) * N;
-    const float zero = 0.0f;
-    const float one = 1.0f;
-
-    CUBLAS_CHECK(cublasGemmStridedBatchedEx(
-        handle, CUBLAS_OP_T, CUBLAS_OP_N,
-        N, N, HEAD_DIM,
-        &scale,
-        d_K, CUDA_R_16F, HEAD_DIM, stride_qkv,
-        d_Q, CUDA_R_16F, HEAD_DIM, stride_qkv,
-        &zero,
-        d_S, CUDA_R_32F, N, stride_s,
-        batch_heads,
-        CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-
-    row_softmax_kernel<<<dim3(N, batch_heads), dim3(256)>>>(N, d_S);
-    CUDA_CHECK(cudaGetLastError());
-
-    // Convert FP32 probabilities d_S -> FP16 d_P or multiply in FP32; use FP32 S * V_fp32?
-    // Keep reference FP32->FP16 cast via cublasSgemm or simple cast kernel?
-    // Actually cublasGemmStridedBatchedEx supports CUDA_R_32F for P? No, Tensor Core needs matching types;
-    // convert d_S -> d_P with a tiny inline kernel? Even simpler: let's cast d_S -> d_P in a 1D kernel!
-    (void)d_P;
-    (void)d_V;
-    (void)d_O_ref;
-    (void)one;
-}
-
 __global__ void float_to_half_kernel(size_t n, const float* __restrict__ in, half* __restrict__ out) {
     const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx < n) {

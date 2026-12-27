@@ -4,7 +4,7 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 
 - **FP32 SGEMM (`4096 x 4096`):** **`3,436.34 GFLOPS`** (`40.00 ms`, **`93.04%` of same-run median FP32 cuBLAS**; `55.5x` faster than the `61.91 GFLOPS` naive baseline).
 - **FP16 Tensor Core GEMM (`4096 x 4096`):** **`14,919.97 GFLOPS`** (`9.21 ms`, **`76.66%` of FP16 Tensor Core cuBLAS**; `2.73x` faster than basic single-tile WMMA).
-- **Fused Tiled Attention (`16 x 2048 x 64`):** Eliminates the `256 MB` score buffer (`~1,024 MB` of 4-pass DRAM traffic), **but runs ~2.6x slower (`24.81 ms` vs. `9.52 ms` unfused `cuBLAS + Softmax`)** because scalar 1-warp loops cannot match `cuBLAS` compute throughput.
+- **Fused Tiled Attention (`16 x 2048 x 64`):** Eliminates the `256 MB` score buffer (`~1,024 MB` of 4-pass DRAM traffic); upgrading from 1-warp scalar `06` (`24.85 ms`) to register-blocked `06b` (`15.66 ms`) and Tensor Core `06c_wmma` (`7.29 ms`, `2,355.72 GFLOPS`) delivers a **`3.41x` speedup**, beating unfused FP32 (`8.28 ms`) and reaching **`84%` of unfused FP16 `cuBLAS + Softmax` (`6.13 ms`)**.
 
 ![GEMM Progression](assets/gemm_progression.png)
 
@@ -36,15 +36,27 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 
 - **Two cuBLAS Baselines:** Because the T4 hits its `70W` power limit under sustained dense FP32 math, `cuBLAS` throttles from `4,268.29 GFLOPS` (sweep-peak) down to `~3,693–3,778 GFLOPS` (same-run median). Against the sweep-peak reference, `04b_reg_blocked_padded` reaches **`80.51%`** (vs. **`93.04%`** against same-run median `cuBLAS`).
 
-### 2. Fused Tiled Attention (`batch_heads = 16`, `N = 2048`, `d = 64`)
+### 2. Fused Attention Progression (`heads = 16, N = 2048, D = 64`, `256 MB` VRAM Saved)
 
-| Step | Implementation | Precision | Median Time | Median GFLOPS | % of Unfused Ref | Max Error (`abs_diff`) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **5 (ref)** | Unfused (`cuBLAS` + Softmax kernel) | FP32 | `9.52 ms` | `1,803.98` | `100.0%` (`~1,024 MB` 4-pass traffic) | `Reference` |
-| **5** | [`06_tiled_attention.cu`](src/06_tiled_attention.cu) | FP32 | `24.81 ms` | `692.47` | `38.39%` (**`256 MB` buffer / `~1,024 MB` traffic saved**) | `2.086e-07` |
+| Kernel | Precision | Median Time | Throughput | vs. `06` Baseline | vs. Unfused Ref |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`06_tiled_attention.cu`](src/06_tiled_attention.cu) | FP32 (1-warp scalar) | `24.85 ms` | `691.47 GFLOPS` | `1.00x` | `0.33x` (vs. `8.28 ms` FP32) |
+| [`06b_tiled_attention_reg_blocked.cu`](src/06b_tiled_attention_reg_blocked.cu) | FP32 (reg-blocked) | `15.66 ms` | `1,096.91 GFLOPS` | `1.59x` | `0.53x` (vs. `8.37 ms` FP32) |
+| [`06c_tiled_attention_wmma.cu`](src/06c_tiled_attention_wmma.cu) | FP16 Tensor Core | **`7.29 ms`** | **`2,355.72 GFLOPS`** | **`3.41x`** | **`0.84x`** (vs. `6.13 ms` FP16) |
 
-- **Why It Is ~2.6x Slower Here:** `06_tiled_attention` uses a simple 1-warp (`32`-thread) scalar loop + per-element `expf()`, whereas `cuBLAS` uses tuned register-blocked GEMMs. At `N = 2048`, `~1,024 MB` of GDDR6 traffic takes only `~3.2 ms` at `320 GB/s`, so compute throughput dominates.
-- **Scope & Scaling Status:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal (no attention mask). At `heads = 16, N = 8192` in FP32, a single `[16, 8192, 8192]` score buffer is **`4.0 GiB`** (and 4 passes = `16.0 GiB` of DRAM traffic), which quickly hits T4's `14.6–16 GiB` VRAM ceiling in multi-buffer pipelines. Measured scaling (`heads = 4, N ∈ {1024, 2048, 4096, 8192}`) and isolated attention upgrades (`06b_tiled_attention_reg_blocked`, `06c_tiled_attention_wmma`) are staged in `run_benchmarks.sh` for Kaggle/Colab T4 (`results/attention_scaling.csv`, `results/attention_progression.csv` — `TBD`).
+- **`06c_wmma` beats unfused FP32 (`7.29 ms` vs. `8.28 ms`)** and reaches `84%` of unfused FP16 `cuBLAS + Softmax` (`6.13 ms`) while eliminating the `256 MB` score buffer.
+
+### 3. Attention Scaling (`heads = 4, D = 64`, `06_tiled_attention` FP32)
+
+| Seq Len (`N`) | Unfused FP32 | `06_tiled_attention` | Speedup | VRAM Saved |
+| :--- | :--- | :--- | :--- | :--- |
+| `1024` | `0.453 ms` (`2,372 GFLOPS`) | `1.660 ms` (`647 GFLOPS`) | `0.27x` | `16 MB` |
+| `2048` | `1.609 ms` (`2,670 GFLOPS`) | `7.557 ms` (`568 GFLOPS`) | `0.21x` | `64 MB` |
+| `4096` | `8.258 ms` (`2,080 GFLOPS`) | `28.197 ms` (`609 GFLOPS`) | `0.29x` | `256 MB` |
+| `8192` | `42.803 ms` (`1,605 GFLOPS`) | `99.544 ms` (`690 GFLOPS`) | `0.43x` | `1,024 MB` |
+
+- **Scaling Takeaway:** As `N` grows from `2048 -> 8192`, unfused throughput drops `40%` (`2,670 -> 1,605 GFLOPS`) from $O(N^2)$ HBM traffic while fused attention stays flat/climbs (`568 -> 690 GFLOPS`), doubling its relative speed from `0.21x` to `0.43x`.
+- **Scope & Edge Cases:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal. Non-square GEMMs (`1023x2049x513`, `256x4096x128`), sub-tile GEMMs (`17x31x19`), unaligned attention (`N=2047, 96, 128`), `--corrupt` negative tests (`01`, `06`, `06b`, `06c`), and fail-fast `--dim 128` all passed on T4 (`05b_wmma_tiled` beat cuBLAS on `256x4096x128` at `107.9%` and `17x31x19` at `148.2%`).
 
 ---
 

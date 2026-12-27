@@ -27,9 +27,16 @@ def main():
     prog_rows = read_csv_rows(RESULTS_DIR / "attention_progression.csv")
 
     by_step = {r["step"]: r for r in bench_rows}
+    prog_by_step = {r["step"]: r for r in prog_rows}
 
     def num(step: str, field: str) -> float:
         return float(by_step[step][field])
+
+    def prog_gflops(step: str) -> float:
+        return round(float(prog_by_step[step]["tflops"]) * 1000.0, 2)
+
+    def prog_ms(step: str) -> float:
+        return float(prog_by_step[step]["median_ms"])
 
     story_payload = {
         "meta": {
@@ -171,38 +178,38 @@ def main():
                 "id": "04",
                 "slug": "fused-attention",
                 "title": "Fused Tiled Attention",
-                "subtitle": "06_tiled_attention (06b/06c staged)",
-                "precision": "FP32 (Online Softmax)",
-                "headlineValue": num("06", "gflops"),
-                "headlineUnit": "GFLOPS",
-                "headlineDelta": "256 MB Saved | 2.6x Slower vs cuBLAS",
+                "subtitle": "06 → 06b_reg_blocked → 06c_wmma",
+                "precision": "FP32 → FP16 TC",
+                "headlineValue": prog_gflops("06c"),
+                "headlineUnit": "GFLOPS (06c WMMA)",
+                "headlineDelta": "3.41x vs 06 | 84% Unfused FP16 | 256 MB Saved",
                 "summary": (
-                    "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the entire 256 MB score buffer (~1,024 MB across 4 DRAM passes) with 2.086e-07 max error. "
-                    "However, at N=2048 our 1-warp scalar kernel takes 24.81 ms vs. 9.52 ms unfused cuBLAS (38.39% throughput)—register-blocked 06b and Tensor Core 06c are built and staged for T4 benchmarking."
+                    "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the 256 MB score buffer (~1,024 MB across 4 DRAM passes). "
+                    "Upgrading from 1-warp scalar 06 (24.85 ms) to register-blocked 06b (15.66 ms, 1.59x) and Tensor Core 06c_wmma (7.29 ms, 3.41x) beats unfused FP32 (8.28 ms) and hits 84% of unfused FP16 cuBLAS."
                 ),
                 "telemetry": [
                     {"label": "N x N VRAM SAVED", "value": "256.0 MB (~1,024 MB IO)"},
-                    {"label": "MAX ERROR (VS REF)", "value": "2.086e-07"},
-                    {"label": "06b / 06c / SCALING", "value": "Staged (TBD on T4)"},
+                    {"label": "06 → 06b → 06c", "value": "24.85 → 15.66 → 7.29 ms"},
+                    {"label": "N=8192 SCALING (H=4)", "value": "Unfused -40% | Fused +21%"},
                 ],
                 "chartSeries": [
-                    {"name": "06 Fused Attention", "gflops": num("06", "gflops"), "ms": num("06", "latency_ms"), "isOurs": True},
-                    {"name": "Unfused cuBLAS+SM", "gflops": num("06_ref", "gflops"), "ms": num("06_ref", "latency_ms"), "isOurs": False},
+                    {"name": "06 Scalar", "gflops": prog_gflops("06"), "ms": prog_ms("06"), "isOurs": False},
+                    {"name": "06b Reg-Blocked", "gflops": prog_gflops("06b"), "ms": prog_ms("06b"), "isOurs": False},
+                    {"name": "06c WMMA TC", "gflops": prog_gflops("06c"), "ms": prog_ms("06c"), "isOurs": True},
+                    {"name": "Unfused FP32", "gflops": num("06_ref", "gflops"), "ms": num("06_ref", "latency_ms"), "isOurs": False},
                 ],
-                "chartCeiling": num("06_ref", "gflops"),
-                "chartCeilingLabel": f"Unfused cuBLAS + Softmax ({num('06_ref', 'gflops'):,.2f} GFLOPS)",
-                "diffTitle": "src/06_tiled_attention.cu — Online Softmax Without N x N VRAM",
+                "chartCeiling": 2801.0,
+                "chartCeilingLabel": "Unfused FP16 cuBLAS+SM (6.13 ms | ~2,801 GFLOPS)",
+                "diffTitle": "src/06c_tiled_attention_wmma.cu — Tensor Core Attention + FP32 Softmax",
                 "diffLines": [
-                    {"type": "del", "code": "-   // Unfused: writes 256 MB S[BH,N,N], reads/writes P, reads P (~1,024 MB IO)"},
-                    {"type": "add", "code": "+   __shared__ float Ks[32][64], Vs[32][64]; // 0 MB N x N global buffer"},
-                    {"type": "ctx", "code": "    for (int t = 0; t < num_kv_tiles; ++t) {"},
-                    {"type": "add", "code": "+       float m_new = fmaxf(m_i, tile_max);"},
-                    {"type": "add", "code": "+       float alpha = (l_i > 0.0f) ? expf(m_i - m_new) : 0.0f;"},
-                    {"type": "add", "code": "+       for (int d = 0; d < 64; ++d) o_reg[d] *= alpha;"},
-                    {"type": "add", "code": "+       float p = expf(scores[j] - m_new); tile_sum += p;"},
-                    {"type": "add", "code": "+       for (int d = 0; d < 64; ++d) o_reg[d] += p * Vs[j][d];"},
-                    {"type": "add", "code": "+       l_i = alpha * l_i + tile_sum; m_i = m_new;"},
-                    {"type": "ctx", "code": "    }"},
+                    {"type": "del", "code": "-   // 06 scalar 1-warp: 24.85 ms (691.5 GFLOPS) | 06b reg-blocked: 15.66 ms (1,096.9 GFLOPS)"},
+                    {"type": "add", "code": "+   wmma::load_matrix_sync(q_frag, &Qs[warp_m * 16][kk], QKV_STRIDE);"},
+                    {"type": "add", "code": "+   wmma::load_matrix_sync(k_frag, &Ks[warp_n * 16][kk], QKV_STRIDE);"},
+                    {"type": "add", "code": "+   wmma::mma_sync(s_acc, q_frag, k_frag, s_acc); // Q*K^T on Tensor Cores"},
+                    {"type": "ctx", "code": "    // Online safe-softmax in FP32 -> Ps[32][32] in FP16"},
+                    {"type": "add", "code": "+   float p = expf(Ss[r][j] - m_new); Ps[r][j] = __float2half(p);"},
+                    {"type": "add", "code": "+   wmma::mma_sync(pv_acc[0], p_frag, v_frag[0], pv_acc[0]); // P*V on TC"},
+                    {"type": "add", "code": "+   Os[r][c] = alpha_smem[r] * Os[r][c] + PV_tmp[r][c]; // 7.29 ms (3.41x)"},
                 ],
             },
         ],

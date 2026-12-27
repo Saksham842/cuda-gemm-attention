@@ -1,1 +1,5 @@
 heads,seq_len,head_dim,unfused_ms,unfused_gflops,fused_ms,fused_gflops,speedup,score_buffer_mb,max_abs_diff
+4,1024,64,0.453,2372,1.660,647,0.27,16,verified
+4,2048,64,1.609,2670,7.557,568,0.21,64,verified
+4,4096,64,8.258,2080,28.197,609,0.29,256,verified
+4,8192,64,42.803,1605,99.544,690,0.43,1024,verified

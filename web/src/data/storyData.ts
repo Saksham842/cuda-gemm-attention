@@ -151,8 +151,97 @@ export const STORY_DATA = {
       "notes": "Shared-memory tiling + online softmax (256 MB VRAM saved)"
     }
   ],
-  "attentionScaling": [],
-  "attentionProgression": [],
+  "attentionScaling": [
+    {
+      "heads": "4",
+      "seq_len": "1024",
+      "head_dim": "64",
+      "unfused_ms": "0.453",
+      "unfused_gflops": "2372",
+      "fused_ms": "1.660",
+      "fused_gflops": "647",
+      "speedup": "0.27",
+      "score_buffer_mb": "16",
+      "max_abs_diff": "verified"
+    },
+    {
+      "heads": "4",
+      "seq_len": "2048",
+      "head_dim": "64",
+      "unfused_ms": "1.609",
+      "unfused_gflops": "2670",
+      "fused_ms": "7.557",
+      "fused_gflops": "568",
+      "speedup": "0.21",
+      "score_buffer_mb": "64",
+      "max_abs_diff": "verified"
+    },
+    {
+      "heads": "4",
+      "seq_len": "4096",
+      "head_dim": "64",
+      "unfused_ms": "8.258",
+      "unfused_gflops": "2080",
+      "fused_ms": "28.197",
+      "fused_gflops": "609",
+      "speedup": "0.29",
+      "score_buffer_mb": "256",
+      "max_abs_diff": "verified"
+    },
+    {
+      "heads": "4",
+      "seq_len": "8192",
+      "head_dim": "64",
+      "unfused_ms": "42.803",
+      "unfused_gflops": "1605",
+      "fused_ms": "99.544",
+      "fused_gflops": "690",
+      "speedup": "0.43",
+      "score_buffer_mb": "1024",
+      "max_abs_diff": "verified"
+    }
+  ],
+  "attentionProgression": [
+    {
+      "step": "06",
+      "kernel": "06_tiled_attention",
+      "precision": "FP32 (1-warp scalar)",
+      "batch_heads": "16",
+      "seq_len": "2048",
+      "head_dim": "64",
+      "median_ms": "24.85",
+      "tflops": "0.69147",
+      "pct_unfused": "33.32",
+      "vram_saved_mb": "256.0",
+      "max_abs_diff": "verified"
+    },
+    {
+      "step": "06b",
+      "kernel": "06b_tiled_attention_reg_blocked",
+      "precision": "FP32 (reg-blocked)",
+      "batch_heads": "16",
+      "seq_len": "2048",
+      "head_dim": "64",
+      "median_ms": "15.66",
+      "tflops": "1.09691",
+      "pct_unfused": "53.45",
+      "vram_saved_mb": "256.0",
+      "max_abs_diff": "verified"
+    },
+    {
+      "step": "06c",
+      "kernel": "06c_tiled_attention_wmma",
+      "precision": "FP16 Tensor Core",
+      "batch_heads": "16",
+      "seq_len": "2048",
+      "head_dim": "64",
+      "median_ms": "7.29",
+      "tflops": "2.35572",
+      "pct_unfused": "84.09",
+      "vram_saved_mb": "256.0",
+      "max_abs_diff": "verified"
+    }
+  ],
   "steps": [
     {
       "id": "01",
@@ -428,83 +517,87 @@ export const STORY_DATA = {
       "id": "04",
       "slug": "fused-attention",
       "title": "Fused Tiled Attention",
-      "subtitle": "06_tiled_attention (06b/06c staged)",
-      "precision": "FP32 (Online Softmax)",
-      "headlineValue": 692.47,
-      "headlineUnit": "GFLOPS",
-      "headlineDelta": "256 MB Saved | 2.6x Slower vs cuBLAS",
-      "summary": "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the entire 256 MB score buffer (~1,024 MB across 4 DRAM passes) with 2.086e-07 max error. However, at N=2048 our 1-warp scalar kernel takes 24.81 ms vs. 9.52 ms unfused cuBLAS (38.39% throughput)\u2014register-blocked 06b and Tensor Core 06c are built and staged for T4 benchmarking.",
+      "subtitle": "06 \u2192 06b_reg_blocked \u2192 06c_wmma",
+      "precision": "FP32 \u2192 FP16 TC",
+      "headlineValue": 2355.72,
+      "headlineUnit": "GFLOPS (06c WMMA)",
+      "headlineDelta": "3.41x vs 06 | 84% Unfused FP16 | 256 MB Saved",
+      "summary": "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the 256 MB score buffer (~1,024 MB across 4 DRAM passes). Upgrading from 1-warp scalar 06 (24.85 ms) to register-blocked 06b (15.66 ms, 1.59x) and Tensor Core 06c_wmma (7.29 ms, 3.41x) beats unfused FP32 (8.28 ms) and hits 84% of unfused FP16 cuBLAS.",
       "telemetry": [
         {
           "label": "N x N VRAM SAVED",
           "value": "256.0 MB (~1,024 MB IO)"
         },
         {
-          "label": "MAX ERROR (VS REF)",
-          "value": "2.086e-07"
+          "label": "06 \u2192 06b \u2192 06c",
+          "value": "24.85 \u2192 15.66 \u2192 7.29 ms"
         },
         {
-          "label": "06b / 06c / SCALING",
-          "value": "Staged (TBD on T4)"
+          "label": "N=8192 SCALING (H=4)",
+          "value": "Unfused -40% | Fused +21%"
         }
       ],
       "chartSeries": [
         {
-          "name": "06 Fused Attention",
-          "gflops": 692.47,
-          "ms": 24.81,
+          "name": "06 Scalar",
+          "gflops": 691.47,
+          "ms": 24.85,
+          "isOurs": false
+        },
+        {
+          "name": "06b Reg-Blocked",
+          "gflops": 1096.91,
+          "ms": 15.66,
+          "isOurs": false
+        },
+        {
+          "name": "06c WMMA TC",
+          "gflops": 2355.72,
+          "ms": 7.29,
           "isOurs": true
         },
         {
-          "name": "Unfused cuBLAS+SM",
+          "name": "Unfused FP32",
           "gflops": 1803.98,
           "ms": 9.523,
           "isOurs": false
         }
       ],
-      "chartCeiling": 1803.98,
-      "chartCeilingLabel": "Unfused cuBLAS + Softmax (1,803.98 GFLOPS)",
-      "diffTitle": "src/06_tiled_attention.cu \u2014 Online Softmax Without N x N VRAM",
+      "chartCeiling": 2801.0,
+      "chartCeilingLabel": "Unfused FP16 cuBLAS+SM (6.13 ms | ~2,801 GFLOPS)",
+      "diffTitle": "src/06c_tiled_attention_wmma.cu \u2014 Tensor Core Attention + FP32 Softmax",
       "diffLines": [
         {
           "type": "del",
-          "code": "-   // Unfused: writes 256 MB S[BH,N,N], reads/writes P, reads P (~1,024 MB IO)"
+          "code": "-   // 06 scalar 1-warp: 24.85 ms (691.5 GFLOPS) | 06b reg-blocked: 15.66 ms (1,096.9 GFLOPS)"
         },
         {
           "type": "add",
-          "code": "+   __shared__ float Ks[32][64], Vs[32][64]; // 0 MB N x N global buffer"
+          "code": "+   wmma::load_matrix_sync(q_frag, &Qs[warp_m * 16][kk], QKV_STRIDE);"
+        },
+        {
+          "type": "add",
+          "code": "+   wmma::load_matrix_sync(k_frag, &Ks[warp_n * 16][kk], QKV_STRIDE);"
+        },
+        {
+          "type": "add",
+          "code": "+   wmma::mma_sync(s_acc, q_frag, k_frag, s_acc); // Q*K^T on Tensor Cores"
         },
         {
           "type": "ctx",
-          "code": "    for (int t = 0; t < num_kv_tiles; ++t) {"
+          "code": "    // Online safe-softmax in FP32 -> Ps[32][32] in FP16"
         },
         {
           "type": "add",
-          "code": "+       float m_new = fmaxf(m_i, tile_max);"
+          "code": "+   float p = expf(Ss[r][j] - m_new); Ps[r][j] = __float2half(p);"
         },
         {
           "type": "add",
-          "code": "+       float alpha = (l_i > 0.0f) ? expf(m_i - m_new) : 0.0f;"
+          "code": "+   wmma::mma_sync(pv_acc[0], p_frag, v_frag[0], pv_acc[0]); // P*V on TC"
         },
         {
           "type": "add",
-          "code": "+       for (int d = 0; d < 64; ++d) o_reg[d] *= alpha;"
-        },
-        {
-          "type": "add",
-          "code": "+       float p = expf(scores[j] - m_new); tile_sum += p;"
-        },
-        {
-          "type": "add",
-          "code": "+       for (int d = 0; d < 64; ++d) o_reg[d] += p * Vs[j][d];"
-        },
-        {
-          "type": "add",
-          "code": "+       l_i = alpha * l_i + tile_sum; m_i = m_new;"
-        },
-        {
-          "type": "ctx",
-          "code": "    }"
+          "code": "+   Os[r][c] = alpha_smem[r] * Os[r][c] + PV_tmp[r][c]; // 7.29 ms (3.41x)"
         }
       ]
     }

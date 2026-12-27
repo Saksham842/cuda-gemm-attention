@@ -1,18 +1,12 @@
 # Milestone UAT: Close CUDA Benchmark, Correctness & Attention Performance Gaps
 
-## Local Static Verification (Completed on Windows)
-- `python -m py_compile scripts/plot_roofline.py`: **PASS**
-- All 10 CUDA kernel sources (`01`–`06c`) + `include/cuda_utils.cuh` + `Makefile` targets present and aligned.
-- `results/attention_scaling.csv` and `results/attention_progression.csv` initialized with headers only (zero fabricated numbers).
-- `README.md` speculative `N >= 8192` claim removed; `heads = 16, N = 8192` (`4.0 GiB` buffer / `16.0 GiB` 4-pass traffic) documented.
+## GPU Runtime UAT (Executed on Kaggle Tesla T4 `sm_75`)
 
-## GPU Runtime UAT (Pending Tesla T4 Execution via `bash run_benchmarks.sh`)
-
-| Test | Phase | Command on Kaggle/Colab T4 | Expected Result | Status |
+| Test | Phase | Command on Kaggle T4 | Result | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **T1** | Build | `make all` | All 10 binaries compile cleanly with `nvcc -O3 -std=c++17 -arch=sm_75` | `pending` |
-| **T2** | Phase 1 | `./build/06_tiled_attention 2048` & `./build/06_tiled_attention 512 --heads 4 --corrupt` | `2048` prints `PASS (atol=1.0e-04, rtol=1.0e-03)`; `--corrupt` prints `FAIL` and exits non-zero | `pending` |
-| **T3** | Phase 2 | `make test_edge` & `./build/06_tiled_attention 2048 --dim 128` | All non-square (`1023 2049 513`, `256 4096 128`), sub-tile (`17 31 19`), `4090`, and `2047`/`96`/`128` attention cases `PASS`; `--dim 128` fails fast with non-zero exit | `pending` |
-| **T4** | Phase 3 | `./build/06_tiled_attention <N> --heads 4` for `N ∈ {1024, 2048, 4096, 8192}` | Median latencies recorded to `results/attention_scaling.csv` | `pending` |
-| **T5** | Phase 4 | `./build/06b_tiled_attention_reg_blocked 2048` & `./build/06c_tiled_attention_wmma 2048` (+ `--corrupt`) | Both `PASS` tightened tolerances, fail on `--corrupt`, and record to `results/attention_progression.csv` | `pending` |
-| **T6** | Phase 5 | `ncu` on `04b_reg_blocked_padded` and `06b_tiled_attention_reg_blocked` (Colab T4) | Shared-memory load/store bank-conflict counters recorded | `pending` |
+| **T1** | Build | `make all` | All 10 binaries compiled cleanly with `nvcc -O3 -std=c++17 -arch=sm_75` | **PASS** |
+| **T2** | Phase 1 | `./build/06_tiled_attention` & `--corrupt` (`01`, `06`, `06b`, `06c`) | Positive runs `PASS`; all 4 `--corrupt` negative tests failed deterministically | **PASS** |
+| **T3** | Phase 2 | `make test_edge` & `./build/06_tiled_attention 2048 --dim 128` | Non-square (`1023x2049x513`, `256x4096x128`), sub-tile (`17x31x19`), `4090`, and `2047`/`96`/`128` attention all `PASS` (`05b` hit `107.9%` on `256x4096x128` and `148.2%` on `17x31x19`); `--dim 128` failed fast | **PASS** |
+| **T4** | Phase 3 | `./build/06_tiled_attention <N> --heads 4` (`N=1024..8192`) | Logged to `results/attention_scaling.csv` (`0.27x -> 0.43x`; unfused drops 40% while fused climbs `568 -> 690 GFLOPS`) | **PASS** |
+| **T5** | Phase 4 | `./build/06_tiled_attention`, `06b`, `06c` (`heads=16, N=2048`) | Logged to `results/attention_progression.csv` (`24.85 -> 15.66 -> 7.29 ms`, `3.41x` speedup, `84%` unfused FP16) | **PASS** |
+| **T6** | Phase 5 | `ncu` on `04b` and `06b` | Blocked on Kaggle by `ERR_NVGPUCTRPERM` (expected; requires Google Colab T4) | `blocked (Kaggle)` |
