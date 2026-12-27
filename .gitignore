@@ -6,3 +6,5 @@ bin/
 __pycache__/
 *.pyc
 .DS_Store
+.planning/
+.agents/
