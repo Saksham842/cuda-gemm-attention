@@ -1,3 +1,6 @@
-web/** linguist-vendored
-scripts/** linguist-vendored
-*.sh linguist-vendored
+*.cu linguist-language=Cuda
+*.cuh linguist-language=Cuda
+web/** linguist-detectable=false
+scripts/** linguist-detectable=false
+*.sh linguist-detectable=false
+*.py linguist-detectable=false
