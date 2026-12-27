@@ -522,7 +522,7 @@ export const STORY_DATA = {
       "headlineValue": 2355.72,
       "headlineUnit": "GFLOPS (06c WMMA)",
       "headlineDelta": "3.41x vs 06 | 84% Unfused FP16 | 256 MB Saved",
-      "summary": "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the 256 MB score buffer (~1,024 MB across 4 DRAM passes). Upgrading from 1-warp scalar 06 (24.85 ms) to register-blocked 06b (15.66 ms, 1.59x) and Tensor Core 06c_wmma (7.29 ms, 3.41x) beats unfused FP32 (8.28 ms) and hits 84% of unfused FP16 cuBLAS.",
+      "summary": "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the 256 MB score buffer (~1,024 MB across 4 DRAM passes). Upgrading from 1-warp scalar 06 (24.85 ms) to register-blocked 06b (15.66 ms, 1.59x) and Tensor Core 06c_wmma (7.29 ms, 3.41x) reaches 84% of unfused FP16 cuBLAS + Softmax (6.13 ms).",
       "telemetry": [
         {
           "label": "N x N VRAM SAVED",
@@ -557,9 +557,9 @@ export const STORY_DATA = {
           "isOurs": true
         },
         {
-          "name": "Unfused FP32",
-          "gflops": 1803.98,
-          "ms": 9.523,
+          "name": "Unfused FP16 (Ref)",
+          "gflops": 2801.0,
+          "ms": 6.13,
           "isOurs": false
         }
       ],

@@ -2,9 +2,11 @@
 
 CUDA C++ matrix multiplication and fused attention kernels built from scratch and verified on an **NVIDIA Tesla T4 (`sm_75`)**.
 
+> **Interactive Walkthrough:** [https://saksham842.github.io/cuda-gemm-attention/](https://saksham842.github.io/cuda-gemm-attention/) *(deployed from `web/` via GitHub Pages)*
+
 - **FP32 SGEMM (`4096 x 4096`):** **`3,436.34 GFLOPS`** (`40.00 ms`, **`93.04%` of same-run median FP32 cuBLAS**; `55.5x` faster than the `61.91 GFLOPS` naive baseline).
 - **FP16 Tensor Core GEMM (`4096 x 4096`):** **`14,919.97 GFLOPS`** (`9.21 ms`, **`76.66%` of FP16 Tensor Core cuBLAS**; `2.73x` faster than basic single-tile WMMA).
-- **Fused Tiled Attention (`16 x 2048 x 64`):** Eliminates the `256 MB` score buffer (`~1,024 MB` of 4-pass DRAM traffic); upgrading from 1-warp scalar `06` (`24.85 ms`) to register-blocked `06b` (`15.66 ms`) and Tensor Core `06c_wmma` (`7.29 ms`, `2,355.72 GFLOPS`) delivers a **`3.41x` speedup**, beating unfused FP32 (`8.28 ms`) and reaching **`84%` of unfused FP16 `cuBLAS + Softmax` (`6.13 ms`)**.
+- **Fused Tiled Attention (`16 x 2048 x 64`):** Eliminates the `256 MB` score buffer (`~1,024 MB` of 4-pass GDDR6 traffic); upgrading from 1-warp scalar `06` (`24.85 ms`) to register-blocked `06b` (`15.66 ms`) and Tensor Core `06c_wmma` (`7.29 ms`, `2,355.72 GFLOPS`) delivers a **`3.41x` speedup**, reaching **`84%` of unfused FP16 `cuBLAS + Softmax` (`6.13 ms`)**.
 
 ![GEMM Progression](assets/gemm_progression.png)
 
@@ -38,13 +40,13 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 
 ### 2. Fused Attention Progression (`heads = 16, N = 2048, D = 64`, `256 MB` VRAM Saved)
 
-| Kernel | Precision | Median Time | Throughput | vs. `06` Baseline | vs. Unfused Ref |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| [`06_tiled_attention.cu`](src/06_tiled_attention.cu) | FP32 (1-warp scalar) | `24.85 ms` | `691.47 GFLOPS` | `1.00x` | `0.33x` (vs. `8.28 ms` FP32) |
-| [`06b_tiled_attention_reg_blocked.cu`](src/06b_tiled_attention_reg_blocked.cu) | FP32 (reg-blocked) | `15.66 ms` | `1,096.91 GFLOPS` | `1.59x` | `0.53x` (vs. `8.37 ms` FP32) |
-| [`06c_tiled_attention_wmma.cu`](src/06c_tiled_attention_wmma.cu) | FP16 Tensor Core | **`7.29 ms`** | **`2,355.72 GFLOPS`** | **`3.41x`** | **`0.84x`** (vs. `6.13 ms` FP16) |
+| Kernel | Precision | Median Time | Throughput | vs. `06` Baseline | vs. Unfused Ref | Verification (`atol + rtol * |ref|`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [`06_tiled_attention.cu`](src/06_tiled_attention.cu) | FP32 (1-warp scalar) | `24.85 ms` | `691.47 GFLOPS` | `1.00x` | `0.33x` (vs. `8.28 ms` FP32) | `PASS` (`1e-4 + 1e-3*|ref|`) |
+| [`06b_tiled_attention_reg_blocked.cu`](src/06b_tiled_attention_reg_blocked.cu) | FP32 (reg-blocked) | `15.66 ms` | `1,096.91 GFLOPS` | `1.59x` | `0.53x` (vs. `8.37 ms` FP32) | `PASS` (`1e-4 + 1e-3*|ref|`) |
+| [`06c_tiled_attention_wmma.cu`](src/06c_tiled_attention_wmma.cu) | FP16 Tensor Core | **`7.29 ms`** | **`2,355.72 GFLOPS`** | **`3.41x`** | **`0.84x`** (vs. `6.13 ms` FP16) | `PASS` (`1e-2 + 1e-2*|ref|`) |
 
-- **`06c_wmma` beats unfused FP32 (`7.29 ms` vs. `8.28 ms`)** and reaches `84%` of unfused FP16 `cuBLAS + Softmax` (`6.13 ms`) while eliminating the `256 MB` score buffer.
+- **`06c_wmma` reaches `84%` of unfused FP16 `cuBLAS + Softmax` (`7.29 ms` vs. `6.13 ms`)** while eliminating the `256 MB` score buffer (`~1,024 MB` of 4-pass GDDR6 traffic).
 
 ### 3. Attention Scaling (`heads = 4, D = 64`, `06_tiled_attention` FP32)
 
@@ -55,8 +57,8 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 | `4096` | `8.258 ms` (`2,080 GFLOPS`) | `28.197 ms` (`609 GFLOPS`) | `0.29x` | `256 MB` |
 | `8192` | `42.803 ms` (`1,605 GFLOPS`) | `99.544 ms` (`690 GFLOPS`) | `0.43x` | `1,024 MB` |
 
-- **Scaling Takeaway:** As `N` grows from `2048 -> 8192`, unfused throughput drops `40%` (`2,670 -> 1,605 GFLOPS`) from $O(N^2)$ HBM traffic while fused attention stays flat/climbs (`568 -> 690 GFLOPS`), doubling its relative speed from `0.21x` to `0.43x`.
-- **Scope & Edge Cases:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal. Non-square GEMMs (`1023x2049x513`, `256x4096x128`), sub-tile GEMMs (`17x31x19`), unaligned attention (`N=2047, 96, 128`), `--corrupt` negative tests (`01`, `06`, `06b`, `06c`), and fail-fast `--dim 128` all passed on T4 (`05b_wmma_tiled` beat cuBLAS on `256x4096x128` at `107.9%` and `17x31x19` at `148.2%`).
+- **Scaling Observation:** As `N` grows from `2048 -> 8192`, unfused throughput drops `40%` (`2,670 -> 1,605 GFLOPS`) while fused attention climbs slightly (`568 -> 690 GFLOPS`), doubling its relative speed from `0.21x` to `0.43x`. Because both compute and $O(N^2)$ GDDR6 traffic scale with $N^2$, traffic volume alone does not explain the unfused slowdown—the exact root cause at `N = 8192` is untested (no `ncu` profile at `8192`).
+- **Scope & Edge Cases:** Forward pass only, fixed tile sizes (`Br = 32, Bc = 32, d = 64`), includes $1/\sqrt{d}$ scaling, and non-causal. Non-square GEMMs (`1023x2049x513`, `256x4096x128`), sub-tile GEMMs (`17x31x19`, kept strictly as a correctness test since tiny shapes are launch-overhead dominated), unaligned attention (`N=2047, 96, 128`), `--corrupt` negative tests (`01`, `06`, `06b`, `06c`), and fail-fast `--dim 128` all passed on T4.
 
 ---
 
@@ -69,7 +71,11 @@ CUDA C++ matrix multiplication and fused attention kernels built from scratch an
 ## Correctness & Verification
 
 - **Inputs & Timing:** Random `[-1, 1]` floats (`std::mt19937`), `5` warmup runs + `20` timed runs (`median_20`).
-- **GPU & CPU Checks:** Every binary zeroes output buffers with `cudaMemset`, checks for `NaN` first, compares every element against GPU `cuBLAS` (`tol = 1e-2` FP32, `tol = 5e-2` FP16), and prints `5` sample elements against a host FP64 (`double`) calculation.
+- **GPU & CPU Checks:** Every binary zeroes output buffers with `cudaMemset`, checks for `NaN` first, compares every element against GPU `cuBLAS`, and prints `5` sample elements against a host FP64 (`double`) calculation:
+  - **FP32 GEMMs (`01`–`04b`):** `tol = 1e-2` vs. `cublasSgemm`.
+  - **FP16 Tensor Core GEMMs (`05a`–`05b`):** `atol = 1e-2, rtol = 1e-2` vs. `cublasGemmEx`.
+  - **FP32 Attention (`06`, `06b`):** `atol = 1e-4, rtol = 1e-3` vs. unfused batched `cublasSgemmStridedBatched + Softmax`.
+  - **FP16 Attention (`06c`):** `atol = 1e-2, rtol = 1e-2` vs. unfused batched `cublasGemmStridedBatchedEx + Softmax`.
 - **Negative Test (`--corrupt`):** `./build/01_naive 512 --corrupt` skips the final `k` iteration and fails loudly (`max_abs_diff = 9.993e-01 >= tol 1.000e-02`, showing `kernel = -14.273718` vs. `gpu_ref = -14.132045` vs. `cpu_fp64 = -14.132047`).
 - **Why `max_abs_diff = 0.000e+00` at `N = 4096`:**
   - At `N = 4096`, samples show `kernel = 22.353989`, `gpu_ref = 22.353989`, and `cpu_fp64 = 22.354027` (`~3.8e-5` drift vs. `double`).

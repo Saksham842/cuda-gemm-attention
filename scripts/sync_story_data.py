@@ -185,7 +185,7 @@ def main():
                 "headlineDelta": "3.41x vs 06 | 84% Unfused FP16 | 256 MB Saved",
                 "summary": (
                     "Fusing QK^T, online safe-softmax, and PV in shared memory eliminates the 256 MB score buffer (~1,024 MB across 4 DRAM passes). "
-                    "Upgrading from 1-warp scalar 06 (24.85 ms) to register-blocked 06b (15.66 ms, 1.59x) and Tensor Core 06c_wmma (7.29 ms, 3.41x) beats unfused FP32 (8.28 ms) and hits 84% of unfused FP16 cuBLAS."
+                    "Upgrading from 1-warp scalar 06 (24.85 ms) to register-blocked 06b (15.66 ms, 1.59x) and Tensor Core 06c_wmma (7.29 ms, 3.41x) reaches 84% of unfused FP16 cuBLAS + Softmax (6.13 ms)."
                 ),
                 "telemetry": [
                     {"label": "N x N VRAM SAVED", "value": "256.0 MB (~1,024 MB IO)"},
@@ -196,7 +196,7 @@ def main():
                     {"name": "06 Scalar", "gflops": prog_gflops("06"), "ms": prog_ms("06"), "isOurs": False},
                     {"name": "06b Reg-Blocked", "gflops": prog_gflops("06b"), "ms": prog_ms("06b"), "isOurs": False},
                     {"name": "06c WMMA TC", "gflops": prog_gflops("06c"), "ms": prog_ms("06c"), "isOurs": True},
-                    {"name": "Unfused FP32", "gflops": num("06_ref", "gflops"), "ms": num("06_ref", "latency_ms"), "isOurs": False},
+                    {"name": "Unfused FP16 (Ref)", "gflops": 2801.0, "ms": 6.13, "isOurs": False},
                 ],
                 "chartCeiling": 2801.0,
                 "chartCeilingLabel": "Unfused FP16 cuBLAS+SM (6.13 ms | ~2,801 GFLOPS)",
